@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,10 +47,12 @@ fun CompactMistakeCard(
     onRevealAnswer: (() -> Unit)? = null,
     onRetryMove: (() -> Unit)? = null,
     onShowEngineLine: (() -> Unit)? = null,
-    onPracticeInTrainer: (() -> Unit)? = null
+    onPracticeInTrainer: (() -> Unit)? = null,
+    isPlayerMove: Boolean = true
 ) {
     val accentColor = LocalChessPalette.current.run { moveQuality?.let { accent(it) } ?: accent(mistake.mistakeType) }
-    val title = moveQuality?.getDisplayName() ?: mistake.mistakeType.getDisplayName()
+    val baseTitle = moveQuality?.getDisplayName() ?: mistake.mistakeType.getDisplayName()
+    val title = if (isPlayerMove) baseTitle else "$baseTitle соперника"
 
     val effectiveFen = fenBefore ?: mistake.fenBefore
     val playedSan = remember(mistake.userMove, effectiveFen) {
@@ -76,40 +79,49 @@ fun CompactMistakeCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = mistake.mistakeType.getIcon(),
-                        contentDescription = title,
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = mistake.mistakeType.getIcon(),
+                            contentDescription = title,
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = "· Ход ${mistake.moveNumber}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     if (inTimeTrouble && clockSeconds != null) {
                         Text(
                             text = "· Осталось: ${GameReviewHelper.formatClock(clockSeconds)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = LocalChessPalette.current.negative
+                            color = LocalChessPalette.current.negative,
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         )
                     }
                 }
 
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = formatLoss(mistake),
                     style = MaterialTheme.typography.labelLarge,
@@ -150,18 +162,99 @@ fun CompactMistakeCard(
                 }
             }
 
-            // Полное тренерское пояснение
-            val explanation = mistake.comment?.trim()?.takeIf { onRevealAnswer == null && it.isNotEmpty() }
-            if (explanation != null) {
-                Text(
-                    text = explanation,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                    lineHeight = 16.sp
+            // Разделение: причина ошибки (без спойлера ответа), линия «Сильнее» и «Опровержение»
+            MistakeExplanationBlock(
+                comment = mistake.comment,
+                answerConcealed = onRevealAnswer != null
+            )
+
+            MistakeReviewActions(
+                onRetryMove = onRetryMove,
+                onRevealAnswer = onRevealAnswer,
+                onShowEngineLine = onShowEngineLine,
+                onPracticeInTrainer = onPracticeInTrainer,
+                isPlayerMove = isPlayerMove
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MistakeExplanationBlock(
+    comment: String?,
+    answerConcealed: Boolean
+) {
+    val parsed = remember(comment) { GameReviewHelper.parseMoveComment(comment) }
+    val reasonText = parsed.reason?.takeIf { it.isNotBlank() }
+    val palette = LocalChessPalette.current
+
+    if (!parsed.isStructured) {
+        if (!answerConcealed && reasonText != null) {
+            Text(
+                text = reasonText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                lineHeight = 16.sp
+            )
+        }
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (reasonText != null) {
+            Text(
+                text = reasonText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                lineHeight = 16.sp
+            )
+        }
+        if (!answerConcealed) {
+            parsed.betterLine?.let { line ->
+                LabeledLineRow(
+                    label = "Сильнее",
+                    line = line,
+                    accent = palette.positive
                 )
             }
+            parsed.refutationLine?.let { line ->
+                LabeledLineRow(
+                    label = "Опровержение",
+                    line = line,
+                    accent = palette.negative
+                )
+            }
+        }
+    }
+}
 
-            MistakeReviewActions(onRetryMove, onRevealAnswer, onShowEngineLine, onPracticeInTrainer)
+@Composable
+private fun LabeledLineRow(
+    label: String,
+    line: String,
+    accent: Color
+) {
+    Surface(
+        color = accent.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+            Text(
+                text = line,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 16.sp
+            )
         }
     }
 }
@@ -172,16 +265,19 @@ internal fun MistakeReviewActions(
     onRetryMove: (() -> Unit)?,
     onRevealAnswer: (() -> Unit)?,
     onShowEngineLine: (() -> Unit)?,
-    onPracticeInTrainer: (() -> Unit)?
+    onPracticeInTrainer: (() -> Unit)?,
+    isPlayerMove: Boolean = true
 ) {
     val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     if (onRetryMove != null) {
-        Button(onClick = onRetryMove, modifier = action) { Text("Попробовать снова") }
+        Button(onClick = onRetryMove, modifier = action) {
+            Text(if (isPlayerMove) "Попробовать снова" else "Найти ответ")
+        }
     }
     if (onRevealAnswer != null) {
         OutlinedButton(onClick = onRevealAnswer, modifier = action) { Text("Показать лучший ход") }
     } else if (onShowEngineLine != null) {
-        OutlinedButton(onClick = onShowEngineLine, modifier = action) { Text("Вариант до ошибки") }
+        OutlinedButton(onClick = onShowEngineLine, modifier = action) { Text("Лучший вариант") }
     }
     if (onPracticeInTrainer != null) {
         TextButton(onClick = onPracticeInTrainer, modifier = action) { Text("В тренажёр") }
@@ -283,16 +379,16 @@ fun CompactPositionCard(
             if (onAnalyzePosition != null) {
                 OutlinedButton(
                     onClick = onAnalyzePosition,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Psychology,
                         contentDescription = "Анализ позиции Stockfish",
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Stockfish", fontSize = 11.sp)
+                    Text("Stockfish", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

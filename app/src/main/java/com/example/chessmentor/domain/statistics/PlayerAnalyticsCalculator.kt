@@ -15,6 +15,7 @@ import com.example.chessmentor.domain.entity.ProblemTheme
 import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.opening.OpeningDatabase
 import com.example.chessmentor.domain.pgn.PgnParser
+import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.AttemptQuality
 import com.example.chessmentor.domain.training.HintUsage
 import com.example.chessmentor.domain.training.PatternMastery
@@ -258,6 +259,17 @@ object PlayerAnalyticsCalculator {
         val decidedGames: Int get() = wins + draws + losses
     }
 
+    /** Конкретный эпизод игры в жёстком цейтноте (< 20с), к которому можно перейти прямо на доску. */
+    data class TimeTroubleEpisode(
+        val gameId: Long,
+        val moveIndex: Int,
+        val moveNumber: Int,
+        val san: String,
+        val clockSeconds: Int,
+        val evalLoss: Int,
+        val opponentLabel: String
+    )
+
     /** Влияние цейтнота (`< 20 сек` по `{[%clk]}`) на точность и частоту зевков. */
     data class TimeTroubleReport(
         val gamesWithClocks: Int = 0,
@@ -267,7 +279,9 @@ object PlayerAnalyticsCalculator {
         val normalAccuracy: Double? = null,
         val timeTroubleAccuracy: Double? = null,
         val normalBlunderRatePercent: Double? = null,
-        val timeTroubleBlunderRatePercent: Double? = null
+        val timeTroubleBlunderRatePercent: Double? = null,
+        val worstEpisode: TimeTroubleEpisode? = null,
+        val fallbackTimeTroubleGameId: Long? = null
     ) {
         val hasComparison: Boolean
             get() = normalAccuracy != null && timeTroubleAccuracy != null && timeTroubleMovesCount >= 2
@@ -369,7 +383,7 @@ object PlayerAnalyticsCalculator {
     ): GameAnalyticsReport {
         val cutoff = period.cutoffMillis(nowMs)
         val filteredGames = if (cutoff != null) {
-            games.filter { it.playedAt >= cutoff }
+            games.filter { it.playedAt > 0L && it.playedAt >= cutoff }
         } else {
             games
         }
@@ -569,16 +583,12 @@ object PlayerAnalyticsCalculator {
 
     private fun resolveOpeningIdentity(card: PgnParser.GameCardInfo): OpeningIdentity? {
         val eco = card.eco?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.length == 3 }
-        val rawName = card.openingName?.trim()?.takeIf { it.isNotEmpty() }
+        val rawName = OpeningDatabase.translateOpeningName(card.openingName)
 
-        // Если в PGN был только код ECO без названия — подтягиваем русское имя из OpeningDatabase
-        val dbOpeningName = if (rawName == null && eco != null) {
-            OpeningDatabase.findByEco(eco).firstOrNull()?.name
-        } else {
-            null
-        }
-
-        val fullName = rawName ?: dbOpeningName ?: eco?.let { ecoFallbackName(it) } ?: return null
+        // Если в PGN был только код ECO без названия — берём единое русское имя семейства из OpeningDatabase
+        val fullName = rawName ?: eco?.let {
+            OpeningDatabase.ecoFallbackName(it) ?: OpeningDatabase.findByEco(it).firstOrNull()?.name
+        } ?: return null
         // Группируем родственные подварианты вида "Сицилианская защита: вариант Найдорфа" в базовый дебют,
         // если название содержит двоеточие, сохраняя читаемость репертуара
         val familyName = fullName.substringBefore(':').trim().ifEmpty { fullName }
@@ -819,46 +829,8 @@ object PlayerAnalyticsCalculator {
         else -> "Дебюты ECO $code" to ""
     }
 
-    private fun ecoFallbackName(eco: String): String = when (eco.firstOrNull()) {
-        'A' -> when (eco) {
-            in "A10".."A39" -> "Английское начало"
-            in "A45".."A49" -> "Индийская система"
-            in "A56".."A79" -> "Защита Бенони"
-            in "A80".."A99" -> "Голландская защита"
-            else -> "Фланговый дебют"
-        }
-        'B' -> when (eco) {
-            "B01" -> "Скандинавская защита"
-            in "B02".."B05" -> "Защита Алехина"
-            in "B07".."B09" -> "Защита Пирца-Уфимцева"
-            in "B10".."B19" -> "Защита Каро-Канн"
-            in "B20".."B99" -> "Сицилианская защита"
-            else -> "Полуоткрытый дебют"
-        }
-        'C' -> when (eco) {
-            in "C00".."C19" -> "Французская защита"
-            in "C30".."C39" -> "Королевский гамбит"
-            in "C42".."C43" -> "Русская партия"
-            in "C44".."C45" -> "Шотландская партия"
-            in "C50".."C59" -> "Итальянская партия"
-            in "C60".."C99" -> "Испанская партия"
-            else -> "Открытый дебют"
-        }
-        'D' -> when (eco) {
-            in "D10".."D19" -> "Славянская защита"
-            in "D30".."D69" -> "Ферзевый гамбит"
-            in "D70".."D99" -> "Защита Грюнфельда"
-            else -> "Дебют ферзевых пешек"
-        }
-        'E' -> when (eco) {
-            in "E01".."E09" -> "Каталонское начало"
-            in "E12".."E19" -> "Новоиндийская защита"
-            in "E20".."E59" -> "Защита Нимцовича"
-            in "E60".."E99" -> "Староиндийская защита"
-            else -> "Индийская защита"
-        }
-        else -> "Дебют $eco"
-    }
+    private fun ecoFallbackName(eco: String): String =
+        OpeningDatabase.ecoFallbackName(eco) ?: "Дебют $eco"
 
     // ==================== ФАЗЫ ПАРТИИ И КАЧЕСТВО ХОДОВ ====================
 
@@ -884,22 +856,23 @@ object PlayerAnalyticsCalculator {
         val comparable = listOf(opening, middlegame, endgame)
             .filter { it.accuracy != null && it.movesCount >= 4 }
 
-        val strongest = comparable.maxByOrNull { it.accuracy ?: 0.0 }
-        val weakest = comparable
-            .filter { it.phase != strongest?.phase }
+        val rawStrongest = comparable.maxByOrNull { it.accuracy ?: 0.0 }
+        val rawWeakest = comparable
+            .filter { it.phase != rawStrongest?.phase }
             .minByOrNull { it.accuracy ?: 100.0 }
-        val gap = if (strongest?.accuracy != null && weakest?.accuracy != null) {
-            roundOne((strongest.accuracy - weakest.accuracy).coerceAtLeast(0.0))
+        val gap = if (rawStrongest?.accuracy != null && rawWeakest?.accuracy != null) {
+            roundOne((rawStrongest.accuracy - rawWeakest.accuracy).coerceAtLeast(0.0))
         } else {
             null
         }
+        val hasSignificantGap = (gap ?: 0.0) >= 1.0
 
         return PhaseOverview(
             opening = opening,
             middlegame = middlegame,
             endgame = endgame,
-            strongest = strongest,
-            weakest = weakest,
+            strongest = if (hasSignificantGap) rawStrongest else null,
+            weakest = if (hasSignificantGap) rawWeakest else null,
             gapPercent = gap
         )
     }
@@ -1056,13 +1029,19 @@ object PlayerAnalyticsCalculator {
         val normalMoves = mutableListOf<AnalyzedMove>()
         val ttMoves = mutableListOf<AnalyzedMove>()
         var rawTtCount = 0
+        var worstEpisode: TimeTroubleEpisode? = null
+        var fallbackTtGameId: Long? = null
 
         for (item in items) {
             if (!item.card.hasClockData) continue
             gamesWithClocks++
+            val gameId = item.game.id
             if (item.card.playerTimeTroubleMoves > 0) {
                 gamesWithTt++
                 rawTtCount += item.card.playerTimeTroubleMoves
+                if (gameId != null) {
+                    fallbackTtGameId = gameId
+                }
             }
             if (item.playerMoves.isNotEmpty()) {
                 val clocksByPly = PgnParser.extractClocksByPly(item.game.pgnData)
@@ -1070,6 +1049,23 @@ object PlayerAnalyticsCalculator {
                     val sec = clocksByPly[move.moveIndex] ?: continue
                     if (GameReviewHelper.isTimeTrouble(sec)) {
                         ttMoves.add(move)
+                        if (gameId != null) {
+                            val current = worstEpisode
+                            val isWorse = current == null ||
+                                move.evalLoss > current.evalLoss ||
+                                (move.evalLoss == current.evalLoss && sec < current.clockSeconds)
+                            if (isWorse) {
+                                worstEpisode = TimeTroubleEpisode(
+                                    gameId = gameId,
+                                    moveIndex = move.moveIndex,
+                                    moveNumber = move.moveNumber,
+                                    san = move.san,
+                                    clockSeconds = sec,
+                                    evalLoss = move.evalLoss,
+                                    opponentLabel = item.card.opponentName?.takeIf { it.isNotBlank() } ?: "соперника"
+                                )
+                            }
+                        }
                     } else {
                         normalMoves.add(move)
                     }
@@ -1094,7 +1090,9 @@ object PlayerAnalyticsCalculator {
             normalAccuracy = computeMovesAccuracy(normalMoves),
             timeTroubleAccuracy = computeMovesAccuracy(ttMoves),
             normalBlunderRatePercent = normalBlunderRate,
-            timeTroubleBlunderRatePercent = ttBlunderRate
+            timeTroubleBlunderRatePercent = ttBlunderRate,
+            worstEpisode = worstEpisode,
+            fallbackTimeTroubleGameId = fallbackTtGameId
         )
     }
 
@@ -1272,12 +1270,14 @@ object PlayerAnalyticsCalculator {
         val today: LocalDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         val todayEpoch = today.toEpochDay()
 
-        val gamesByDay = games.groupingBy { g ->
-            Instant.ofEpochMilli(g.playedAt).atZone(zoneId).toLocalDate().toEpochDay()
-        }.eachCount()
+        val gamesByDay = games
+            .filter { it.playedAt > 0L }
+            .groupingBy { g ->
+                Instant.ofEpochMilli(g.playedAt).atZone(zoneId).toLocalDate().toEpochDay()
+            }.eachCount()
 
         val solvedByDay = attempts
-            .filter { it.solved }
+            .filter(AttemptMetadata::isIndependentSolve)
             .groupingBy { a ->
                 Instant.ofEpochMilli(a.attemptedAt).atZone(zoneId).toLocalDate().toEpochDay()
             }
@@ -1376,7 +1376,7 @@ object PlayerAnalyticsCalculator {
             )
         }
 
-        // 2. Просадка в конкретной фазе партии (разрыв >= 6%)
+        // 2. Просадка в конкретном отрезке партии (разрыв >= 6 п.п.)
         val weakestPhase = report.phases.weakest
         val gap = report.phases.gapPercent
         if (weakestPhase?.accuracy != null && gap != null && gap >= 6.0) {
@@ -1385,13 +1385,22 @@ object PlayerAnalyticsCalculator {
                 GamePhaseKind.MIDDLEGAME -> if (personalMistakeExercises > 0) TrainingMode.MyMistakes else TrainingMode.SmartSession
                 GamePhaseKind.ENDGAME -> TrainingMode.DeepCalculation
             }
+            val phaseActionLabel = when (weakestPhase.phase) {
+                GamePhaseKind.ENDGAME -> "Режим «Расчёт»"
+                else -> "Режим «${phaseMode.displayName}»"
+            }
+            val phaseAdviceSuffix = if (weakestPhase.phase == GamePhaseKind.ENDGAME) {
+                " Для концовок без ферзей и точных окончаний откроется общий режим «Расчёт»."
+            } else {
+                ""
+            }
             actions.add(
                 CoachingAction(
-                    title = "Зона роста: ${weakestPhase.phase.displayName} (${weakestPhase.accuracy.roundToInt()}%)",
-                    description = "Точность на ${formatOne(gap)}% ниже вашей лучшей фазы " +
+                    title = "Зона роста: ${weakestPhase.phase.displayName} (${weakestPhase.phase.moveRangeHint}, ${weakestPhase.accuracy.roundToInt()}%)",
+                    description = "Точность на ${formatOne(gap)} п.п. ниже вашего лучшего отрезка " +
                         "(${report.phases.strongest?.phase?.displayName} ${report.phases.strongest?.accuracy?.roundToInt()}%), " +
-                        "ошибок: ${weakestPhase.totalErrors} за ${weakestPhase.movesCount} ходов.",
-                    actionLabel = "Тренировать",
+                        "ошибок: ${weakestPhase.totalErrors} за ${weakestPhase.movesCount} ходов.$phaseAdviceSuffix",
+                    actionLabel = phaseActionLabel,
                     trainingMode = phaseMode
                 )
             )
@@ -1402,7 +1411,7 @@ object PlayerAnalyticsCalculator {
         if (report.timeTrouble.hasComparison && ttDrop != null && ttDrop >= 7.0) {
             actions.add(
                 CoachingAction(
-                    title = "Потери в цейтноте (−${formatOne(ttDrop)}% точности)",
+                    title = "Потери в цейтноте (−${formatOne(ttDrop)} п.п. точности)",
                     description = "При остатке менее 20 сек точность падает с " +
                         "${report.timeTrouble.normalAccuracy!!.roundToInt()}% до " +
                         "${report.timeTrouble.timeTroubleAccuracy!!.roundToInt()}%. " +
@@ -1440,12 +1449,13 @@ object PlayerAnalyticsCalculator {
             )
         } else if (weakPatterns.isNotEmpty()) {
             val w = weakPatterns.first()
+            val targetMode = mapPatternToTrainingMode(w)
             actions.add(
                 CoachingAction(
                     title = "Слабый мотив: «${w.pattern.displayName}» (${w.masteryPercent}%)",
-                    description = "Решения с 1-й попытки: ${w.firstTryAccuracyPercent}%. Прицельная серия быстро поднимет распознавание.",
-                    actionLabel = "Отработать тему",
-                    trainingMode = mapPatternToTrainingMode(w)
+                    description = "Решения с 1-й попытки: ${w.firstTryAccuracyPercent}%. Откроется тема «${targetMode.displayName}».",
+                    actionLabel = "Открыть «${targetMode.displayName}»",
+                    trainingMode = targetMode
                 )
             )
         }

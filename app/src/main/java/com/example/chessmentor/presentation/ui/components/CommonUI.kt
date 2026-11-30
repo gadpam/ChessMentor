@@ -2,13 +2,11 @@
 package com.example.chessmentor.presentation.ui.components
 
 import com.example.chessmentor.R
+import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalette
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,31 +15,29 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.LinearGradient
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.random.Random
 
 /** Унифицированное пустое состояние для экранов без данных. */
 @Composable
 fun EmptyState(
-    icon: ImageVector = Icons.Default.Info,
+    icon: ImageVector? = Icons.Default.Info,
     title: String,
     subtitle: String? = null,
     onAction: (() -> Unit)? = null,
@@ -57,11 +53,12 @@ fun EmptyState(
         Box(
             modifier = Modifier
                 .size(80.dp)
-                .background(palette.accentBackground)
                 .clip(CircleShape)
+                .background(palette.accentBackground),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = icon ?: Icons.Default.Info,
                 contentDescription = title,
                 tint = palette.positive,
                 modifier = Modifier.size(32.dp)
@@ -94,7 +91,9 @@ fun EmptyState(
             Spacer(modifier = Modifier.height(24.dp))
             FilledTonalButton(
                 onClick = onAction,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Text(actionLabel)
             }
@@ -116,9 +115,7 @@ fun MessageCard(
         MessageType.Error -> palette.negative to Icons.Default.ErrorOutline
         MessageType.Success -> palette.positive to Icons.Default.CheckCircle
         MessageType.Warning -> palette.caution to Icons.Default.Warning
-        MessageType.Info -> LocalChessPalette.current.run {
-            Color(0xFF2196F3) to Icons.Default.Info
-        }
+        MessageType.Info -> palette.insight to Icons.Default.Info
     }
 
     Card(
@@ -137,6 +134,7 @@ fun MessageCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -154,7 +152,10 @@ fun MessageCard(
                     )
                 }
                 onDismiss?.let {
-                    IconButton(onClick = it) {
+                    IconButton(
+                        onClick = it,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_mentor_close),
                             contentDescription = "Закрыть",
@@ -185,115 +186,21 @@ fun SkeletonBox(
     width: Dp = Dp.Unspecified,
     modifier: Modifier = Modifier
 ) {
-    val shade = remember { Random.nextFloat() }
     Box(
         modifier = modifier
             .height(height)
             .width(width)
+            .clip(RoundedCornerShape(6.dp))
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.1f),
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f),
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                     )
                 )
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        // shimmer effect placeholder — kept minimal to avoid heavy animation cost
-    }
-}
-
-/** Ряд метрики: большое моноширинное число + подпись снизу. */
-@Composable
-fun MetricRow(
-    value: String,
-    label: String,
-    color: Color = MaterialTheme.colorScheme.primary,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.displayMedium,
-            fontWeight = FontWeight.Medium,
-            color = color
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-/** Карточка метрики с иконкой слева и числом справа. */
-@Composable
-fun MetricCard(
-    icon: ImageVector,
-    value: String,
-    label: String,
-    color: Color = MaterialTheme.colorScheme.primary,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.08f)),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = color,
-                modifier = Modifier.size(24.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = color
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-/** Анимированное переключение контента между экранами (fade + вертикальный slide).
- *
- * [key] используется для определения момента смены контента — при изменении ключа
- * старый контент анимированно уходит, новый — появляется.
- */
-@Composable
-fun AnimatedContentSwitcher(
-    key: Any?,
-    content: @Composable (targetState: Any?) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    AnimatedContent(
-        targetState = key,
-        modifier = modifier
-    ) { targetState ->
-        content(targetState)
-    }
+    )
 }
 
 /** Скелетон для списка карточек (партий, задач, статистики). */
@@ -312,16 +219,14 @@ fun ListSkeleton(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                 ),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SkeletonBox(height = 20.dp, width = 200.dp)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     SkeletonBox(height = 14.dp, width = 120.dp)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -337,42 +242,6 @@ fun ListSkeleton(
     }
 }
 
-/** Стеклянная карточка с градиентной границей и мягкой тенью — визуальный акцент. */
-@Composable
-fun GlassCard(
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    val gradientBrush = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.3f),
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(1f, 1f),
-        tileMode = TileMode.Clamp
-    )
-
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-        ),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-        modifier = modifier
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(gradientBrush, RoundedCornerShape(16.dp))
-        )
-        Column(modifier = Modifier.padding(16.dp)) {
-            content()
-        }
-    }
-}
-
 /** Кнопка с градиентом бренда — для главных CTA на экране. */
 @Composable
 fun BrandButton(
@@ -381,7 +250,7 @@ fun BrandButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val gradientBrush = Brush.linearGradient(
+    val gradientBrush = Brush.horizontalGradient(
         colors = if (enabled) {
             listOf(
                 MaterialTheme.colorScheme.primary,
@@ -392,17 +261,17 @@ fun BrandButton(
                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f)
             )
-        },
-        start = Offset(0f, 0.5f),
-        end = Offset(1f, 0.5f)
+        }
     )
 
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(0.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Color.Transparent,
+            disabledContainerColor = Color.Transparent,
             contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary
             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
         ),
@@ -411,14 +280,18 @@ fun BrandButton(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .background(gradientBrush, RoundedCornerShape(12.dp))
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
                 color = if (enabled) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
         }
     }
@@ -435,21 +308,21 @@ fun BrandEmptyState(
     actionLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalChessPalette.current
-    val bgGradient = Brush.linearGradient(
+    val bgGradient = Brush.verticalGradient(
         colors = listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
             MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f),
             MaterialTheme.colorScheme.background.copy(alpha = 0.02f)
-        ),
-        start = Offset(0.5f, 0f),
-        end = Offset(0.5f, 1f)
+        )
     )
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgGradient),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(modifier)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgGradient)
+            .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -462,30 +335,37 @@ fun BrandEmptyState(
                             MaterialTheme.colorScheme.primary,
                             MaterialTheme.colorScheme.tertiary
                         ),
-                        start = Offset(0f, 0f),
-                        end = Offset(1f, 1f)
+                        start = Offset.Zero,
+                        end = Offset.Infinite
                     ),
                     CircleShape
                 )
-                .padding(4.dp)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .size(88.dp)
                     .background(MaterialTheme.colorScheme.background, CircleShape)
-                    .padding(4.dp)
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center
             ) {
-                if (painter != null) {
-                    Image(
+                when {
+                    painter != null -> Image(
                         painter = painter,
                         contentDescription = title,
                         modifier = Modifier.size(48.dp)
                     )
-                } else {
-                    Icon(
-                        imageVector = icon!!,
+                    icon != null -> Icon(
+                        imageVector = icon,
                         contentDescription = title,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(40.dp)
                     )
                 }
@@ -500,7 +380,7 @@ fun BrandEmptyState(
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp)
+            modifier = Modifier.padding(horizontal = 24.dp)
         )
 
         subtitle?.let {
@@ -510,38 +390,82 @@ fun BrandEmptyState(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 56.dp),
+                modifier = Modifier.padding(horizontal = 24.dp),
                 lineHeight = 22.sp
             )
         }
 
         if (onAction != null && actionLabel != null) {
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
             BrandButton(
                 onClick = onAction,
                 label = actionLabel,
-                modifier = Modifier.padding(horizontal = 32.dp).width(200.dp)
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth()
             )
         }
     }
 }
 
-/** Декоративный брендовый акцент — тонкая цветная линия для разделения секций. */
+/** Круглый шахматный медальон с фигурой короля — вместо квадратов, похожих на чекбоксы. */
 @Composable
-fun BrandAccent(
-    color: Color = MaterialTheme.colorScheme.primary,
+fun ChessSideBadge(
+    color: ChessColor,
+    size: Dp = 22.dp,
+    semanticsDescription: String? = null,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(3.dp)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(color.copy(alpha = 0.8f), color.copy(alpha = 0.1f)),
-                    start = Offset(0f, 0.5f),
-                    end = Offset(1f, 0.5f)
-                )
+    val bgColor = if (color == ChessColor.WHITE) Color(0xFFF3F5EE) else Color(0xFFD6DDD0)
+    val iconRes = if (color == ChessColor.WHITE) R.drawable.ic_king_white else R.drawable.ic_king_black
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = modifier.size(size)
+    ) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = semanticsDescription,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding((size * 0.14f).coerceAtLeast(2.dp))
+        )
+    }
+}
+
+/** Читаемая плашка стороны игрока (для шапки сводки партии). */
+@Composable
+fun ChessSidePill(
+    color: ChessColor,
+    semanticsDescription: String = if (color == ChessColor.WHITE) "Вы играли белыми" else "Вы играли чёрными",
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = semanticsDescription
+        }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ChessSideBadge(
+                color = color,
+                size = 20.dp,
+                semanticsDescription = null
             )
-    )
+            Text(
+                text = if (color == ChessColor.WHITE) "Белые" else "Чёрные",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
 }

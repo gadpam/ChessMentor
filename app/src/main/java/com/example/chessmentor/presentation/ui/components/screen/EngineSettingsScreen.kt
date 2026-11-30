@@ -16,7 +16,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.domain.engine.EngineStatus
@@ -55,16 +62,21 @@ fun EngineSettingsScreen(
         remember { mutableStateOf<EngineStatus>(EngineStatus.Idle) }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(paddingValues)
-            .padding(horizontal = 16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                top = 4.dp + paddingValues.calculateTopPadding(),
+                bottom = 28.dp + paddingValues.calculateBottomPadding(),
+                start = 16.dp + paddingValues.calculateStartPadding(layoutDirection),
+                end = 16.dp + paddingValues.calculateEndPadding(layoutDirection)
+            ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Spacer(modifier = Modifier.height(4.dp))
 
         if (chessEngine != null) {
             NnueManagementCard(
@@ -165,8 +177,6 @@ fun EngineSettingsScreen(
                 hasChanges = true
             }
         )
-
-        Spacer(modifier = Modifier.height(28.dp))
     }
 }
 
@@ -186,39 +196,67 @@ private fun ProfilesSection(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ProfileChip(
-                    name = "Быстрый",
-                    description = "Глубина 12",
-                    isSelected = currentSettings.depth <= 12,
-                    onClick = { onProfileSelected(EngineSettings.fast()) },
-                    modifier = Modifier.weight(1f)
-                )
-
-                ProfileChip(
-                    name = "Стандарт",
-                    description = "Глубина 15",
-                    isSelected = currentSettings.depth in 13..17,
-                    onClick = {
-                        val def = EngineSettings.default()
-                        onProfileSelected(def.copy(threads = def.threads.coerceAtMost(availableCores)))
+            @OptIn(ExperimentalLayoutApi::class)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackProfiles = maxWidth < (290 * LocalDensity.current.fontScale).dp
+                val fastPreset = EngineSettings.fast()
+                val defaultPreset = EngineSettings.default().let {
+                    it.copy(threads = it.threads.coerceAtMost(availableCores))
+                }
+                val deepPreset = EngineSettings.deep().let {
+                    it.copy(threads = it.threads.coerceAtMost(availableCores))
+                }
+                val matchesAnyPreset = currentSettings == fastPreset ||
+                    currentSettings == defaultPreset ||
+                    currentSettings == deepPreset
+                val profileData = listOf(
+                    Triple("Быстрый", "Глубина 12", currentSettings == fastPreset) to {
+                        onProfileSelected(fastPreset)
                     },
-                    modifier = Modifier.weight(1f)
-                )
-
-                ProfileChip(
-                    name = "Глубокий",
-                    description = "Глубина 22",
-                    isSelected = currentSettings.depth >= 18,
-                    onClick = {
-                        val deep = EngineSettings.deep()
-                        onProfileSelected(deep.copy(threads = deep.threads.coerceAtMost(availableCores)))
+                    Triple("Стандарт", "Глубина 15", currentSettings == defaultPreset) to {
+                        onProfileSelected(defaultPreset)
                     },
-                    modifier = Modifier.weight(1f)
+                    Triple("Глубокий", "Глубина 22", currentSettings == deepPreset) to {
+                        onProfileSelected(deepPreset)
+                    }
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (stackProfiles) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            profileData.forEach { (meta, click) ->
+                                ProfileChip(
+                                    name = meta.first,
+                                    description = meta.second,
+                                    isSelected = meta.third,
+                                    onClick = click,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            profileData.forEach { (meta, click) ->
+                                ProfileChip(
+                                    name = meta.first,
+                                    description = meta.second,
+                                    isSelected = meta.third,
+                                    onClick = click,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                    if (!matchesAnyPreset) {
+                        Text(
+                            text = "Ручная настройка: глубина ${currentSettings.depth} · ${currentSettings.threads} пот. · ${currentSettings.hashSizeMb} МБ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     }
@@ -233,7 +271,12 @@ private fun ProfileChip(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                selected = isSelected
+                role = Role.RadioButton
+            },
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
         color = if (isSelected) {
@@ -248,20 +291,24 @@ private fun ProfileChip(
         }
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = name,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = description,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -356,6 +403,7 @@ private fun ThreadsSetting(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HashSetting(
     hashSizeMb: Int,
@@ -369,16 +417,16 @@ private fun HashSetting(
         subtitle = "Оперативная память для кэширования позиций",
         value = "$hashSizeMb МБ"
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             hashOptions.forEach { size ->
                 FilterChip(
                     selected = hashSizeMb == size,
                     onClick = { onHashChange(size) },
-                    label = { Text("$size") },
-                    modifier = Modifier.weight(1f)
+                    label = { Text("$size МБ", maxLines = 1) }
                 )
             }
         }
@@ -498,7 +546,7 @@ private fun BottomButtons(
             onClick = onReset,
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
+                .heightIn(min = 48.dp)
         ) {
             Text("По умолчанию")
         }
@@ -507,7 +555,7 @@ private fun BottomButtons(
             onClick = onSave,
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp),
+                .heightIn(min = 48.dp),
             enabled = hasChanges
         ) {
             Text("Сохранить")

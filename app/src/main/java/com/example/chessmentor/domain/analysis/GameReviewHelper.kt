@@ -4,15 +4,28 @@ package com.example.chessmentor.domain.analysis
 import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.domain.entity.AnalyzedMove
 import com.example.chessmentor.domain.entity.ChessColor
+import com.example.chessmentor.domain.entity.Exercise
+import com.example.chessmentor.domain.entity.ExerciseAttempt
+import com.example.chessmentor.domain.entity.ExerciseSource
 import com.example.chessmentor.domain.entity.KeyMoment
 import com.example.chessmentor.domain.entity.Mistake
 import com.example.chessmentor.domain.entity.MoveQuality
+import com.example.chessmentor.domain.entity.PredefinedThemes
+import com.example.chessmentor.domain.entity.TacticalPattern
+import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.pgn.PgnParser
+import com.example.chessmentor.domain.repository.ExerciseRepository
+import com.example.chessmentor.domain.training.AttemptMetadata
+import com.example.chessmentor.domain.training.ExerciseMetadata
+import com.example.chessmentor.domain.training.HintUsage
 import com.example.chessmentor.domain.training.PuzzleKind
 import com.example.chessmentor.domain.training.PuzzleQualityEvaluator
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Piece
+import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.Square
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -35,6 +48,92 @@ object GameReviewHelper {
 
     /** Допуск в сантипешках для засчитывания равноценного альтернативного хода при исправлении ошибки. */
     const val EQUIVALENT_BEST_TOLERANCE_CP = 25
+
+    /**
+     * Проверяет, не уступает ли ход игрока ([moverScoreAttempt]) ожидаемому лучшему ходу ([moverScoreBest]),
+     * корректно разделяя матовые и сантипешечные оценки (с точки зрения стороны, сделавшей ход).
+     */
+    fun areEngineScoresEquivalent(moverScoreBest: Int, moverScoreAttempt: Int): Boolean {
+        val bestIsWinMate = ChessEngine.isMateScore(moverScoreBest) && moverScoreBest > 0
+        val attemptIsWinMate = ChessEngine.isMateScore(moverScoreAttempt) && moverScoreAttempt > 0
+        if (bestIsWinMate) {
+            if (!attemptIsWinMate) return false
+            return ChessEngine.getMateInMoves(moverScoreAttempt) <= ChessEngine.getMateInMoves(moverScoreBest)
+        }
+        if (attemptIsWinMate) return true
+
+        val bestIsLoseMate = ChessEngine.isMateScore(moverScoreBest) && moverScoreBest < 0
+        val attemptIsLoseMate = ChessEngine.isMateScore(moverScoreAttempt) && moverScoreAttempt < 0
+        if (attemptIsLoseMate) {
+            return bestIsLoseMate && moverScoreAttempt >= moverScoreBest
+        }
+        if (bestIsLoseMate) return true
+
+        return (moverScoreBest - moverScoreAttempt) <= EQUIVALENT_BEST_TOLERANCE_CP
+    }
+
+    private val BETTER_MARKER_REGEX = Regex("""(?:^|\s)Сильнее:\s*""")
+    private val REFUTATION_MARKER_REGEX = Regex("""(?:^|\s)Опровержение:\s*""")
+
+    /**
+     * Структурированные части комментария к неудачному ходу:
+     * причина без спойлера лучшего ответа, линия «Сильнее» и линия «Опровержение».
+     */
+    data class StructuredMoveComment(
+        val reason: String?,
+        val betterLine: String?,
+        val refutationLine: String?,
+        val isStructured: Boolean
+    )
+
+    fun parseMoveComment(comment: String?): StructuredMoveComment {
+        val raw = comment?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            return StructuredMoveComment(null, null, null, isStructured = false)
+        }
+        val betterMatch = BETTER_MARKER_REGEX.find(raw)
+        val refMatch = REFUTATION_MARKER_REGEX.find(raw)
+        if (betterMatch == null && refMatch == null) {
+            return StructuredMoveComment(
+                reason = raw,
+                betterLine = null,
+                refutationLine = null,
+                isStructured = false
+            )
+        }
+
+        val markers = listOfNotNull(
+            betterMatch?.let { "better" to it },
+            refMatch?.let { "ref" to it }
+        ).sortedBy { it.second.range.first }
+
+        val firstStart = markers.first().second.range.first
+        val reason = raw.substring(0, firstStart).trim().takeIf { it.isNotEmpty() }
+
+        var betterLine: String? = null
+        var refutationLine: String? = null
+        for ((idx, entry) in markers.withIndex()) {
+            val contentStart = entry.second.range.last + 1
+            val contentEnd = if (idx + 1 < markers.size) {
+                markers[idx + 1].second.range.first
+            } else {
+                raw.length
+            }
+            val value = raw.substring(contentStart, contentEnd).trim().takeIf { it.isNotEmpty() }
+            if (entry.first == "better") {
+                betterLine = value
+            } else {
+                refutationLine = value
+            }
+        }
+
+        return StructuredMoveComment(
+            reason = reason,
+            betterLine = betterLine,
+            refutationLine = refutationLine,
+            isStructured = true
+        )
+    }
 
     // ==================== ФИЛЬТРЫ И НАВИГАЦИЯ ПО КЛЮЧЕВЫМ МОМЕНТАМ ====================
 
@@ -145,6 +244,172 @@ object GameReviewHelper {
         val bestUci: String,
         val message: String
     )
+
+    data class RetryChallengeSetup(
+        val isPlayerMistake: Boolean,
+        val moverColor: ChessColor,
+        val moveNumber: Int,
+        val fenToPlay: String,
+        val playedSan: String,
+        val expectedBestUci: String,
+        val expectedBestSan: String,
+        val playedMistakeNotation: String?,
+        val sourceMistake: Mistake?,
+        val sourceAnalyzedMove: AnalyzedMove?
+    )
+
+    private val MOVE_NUMBER_PREFIX_REGEX = Regex("""^\d+\.{1,3}""")
+    private val TRAILING_SAN_PUNCT_REGEX = Regex("""[.,;:!?]+$""")
+
+    /**
+     * Извлекает первый шахматный ход (SAN) из строки варианта вроде
+     * `"14... Kxh7 15. Qd3+"`, `"15. Nxd5."` или `"14...Qxh2#"`.
+     */
+    fun extractFirstMoveFromLine(line: String?): String? {
+        val raw = line?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        for (token in raw.split(Regex("""\s+"""))) {
+            val cleaned = token
+                .replace(MOVE_NUMBER_PREFIX_REGEX, "")
+                .replace(TRAILING_SAN_PUNCT_REGEX, "")
+                .trim()
+            if (cleaned.isNotEmpty() && cleaned !in setOf("...", "*", "1-0", "0-1", "1/2-1/2")) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
+    /**
+     * Формирует параметры интерактивного задания «Исправить ошибку» / «Найти ответ на ошибку соперника»
+     * для полухода [targetMoveIndex]:
+     * - для ошибки игрока: позиция ДО его хода (`fenBeforeMove`), требуется найти сильнейший ход игрока вместо ошибки;
+     * - для ошибки соперника: позиция ПОСЛЕ ошибки соперника (`fenAfterMove`), очередь хода у игрока,
+     *   задача доступна только если позиция не терминальная и есть проверенное продолжение (опровержение) за игрока.
+     */
+    fun resolveRetryChallengeSetup(
+        targetMoveIndex: Int,
+        playerColor: ChessColor,
+        fenBeforeMove: String,
+        fenAfterMove: String?,
+        playedSan: String,
+        analyzedMoves: List<AnalyzedMove>,
+        mistakes: List<Mistake>,
+        sanMoves: List<String> = emptyList(),
+        firstMoveIsWhite: Boolean = true,
+        startMoveNumber: Int = 1
+    ): RetryChallengeSetup? {
+        if (targetMoveIndex < 0 || fenBeforeMove.isBlank()) return null
+
+        val analyzed = analyzedMoves.firstOrNull { it.moveIndex == targetMoveIndex }
+        val isWhite = if (firstMoveIsWhite) targetMoveIndex % 2 == 0 else targetMoveIndex % 2 != 0
+        val computedMoveNumber = startMoveNumber + ((targetMoveIndex + if (firstMoveIsWhite) 0 else 1) / 2)
+        val computedColor = if (isWhite) ChessColor.WHITE else ChessColor.BLACK
+
+        val moverColor = analyzed?.color ?: computedColor
+        val moveNumber = analyzed?.moveNumber ?: computedMoveNumber
+        val mistake = mistakes.firstOrNull { it.moveNumber == moveNumber && it.color == moverColor }
+        val isPlayerMistake = moverColor == playerColor
+
+        val isBadAnalyzed = analyzed != null && analyzed.isMistake()
+        if (!isBadAnalyzed && mistake == null) return null
+
+        if (isPlayerMistake) {
+            val rawBest = mistake?.bestMove?.takeIf { it.isNotBlank() && it != mistake.userMove }
+                ?: analyzed?.bestMove?.takeIf { it.isNotBlank() && it != analyzed.san }
+                ?: return null
+
+            val boardBefore = Board()
+            if (runCatching { boardBefore.loadFromFen(fenBeforeMove) }.isFailure) return null
+            if (boardBefore.isMated || boardBefore.isStaleMate || boardBefore.isDraw) return null
+            val expectedSide = if (playerColor == ChessColor.WHITE) Side.WHITE else Side.BLACK
+            if (boardBefore.sideToMove != expectedSide) return null
+
+            val bestUci = ChessMoveUtils.sanOrUciToUci(rawBest, fenBeforeMove) ?: return null
+            val resolvedPlayed = playedSan.ifBlank { analyzed?.san ?: mistake?.userMove.orEmpty() }
+            val playedUci = resolvedPlayed.takeIf { it.isNotBlank() }
+                ?.let { ChessMoveUtils.sanOrUciToUci(it, fenBeforeMove) }
+            if (playedUci != null && playedUci.equals(bestUci, ignoreCase = true)) return null
+
+            val bestSan = ChessMoveUtils.uciToSan(bestUci, fenBeforeMove)
+            return RetryChallengeSetup(
+                isPlayerMistake = true,
+                moverColor = moverColor,
+                moveNumber = moveNumber,
+                fenToPlay = fenBeforeMove,
+                playedSan = resolvedPlayed,
+                expectedBestUci = bestUci,
+                expectedBestSan = bestSan,
+                playedMistakeNotation = resolvedPlayed.takeIf { it.isNotBlank() },
+                sourceMistake = mistake,
+                sourceAnalyzedMove = analyzed
+            )
+        }
+
+        // Ошибка соперника: позиция строго ПОСЛЕ его ошибки, очередь хода у игрока
+        val afterFen = fenAfterMove?.takeIf { it.isNotBlank() } ?: return null
+        val boardAfter = Board()
+        if (runCatching { boardAfter.loadFromFen(afterFen) }.isFailure) return null
+        if (boardAfter.isMated || boardAfter.isStaleMate || boardAfter.isDraw) return null
+        val playerSide = if (playerColor == ChessColor.WHITE) Side.WHITE else Side.BLACK
+        if (boardAfter.sideToMove != playerSide) return null
+
+        val nextIdx = targetMoveIndex + 1
+        val nextMoveNumber = startMoveNumber + ((nextIdx + if (firstMoveIsWhite) 0 else 1) / 2)
+        val nextAnalyzed = analyzedMoves.firstOrNull { it.moveIndex == nextIdx && it.color == playerColor }
+        val nextMistake = mistakes.firstOrNull { it.moveNumber == nextMoveNumber && it.color == playerColor }
+
+        val candidateNotations = buildList {
+            parseMoveComment(analyzed?.comment).refutationLine
+                ?.let(::extractFirstMoveFromLine)
+                ?.let(::add)
+            parseMoveComment(mistake?.comment).refutationLine
+                ?.let(::extractFirstMoveFromLine)
+                ?.let(::add)
+            if (nextAnalyzed != null) {
+                nextAnalyzed.bestMove?.takeIf { it.isNotBlank() }?.let(::add)
+                if (nextAnalyzed.quality in setOf(
+                        MoveQuality.BRILLIANT,
+                        MoveQuality.GREAT_MOVE,
+                        MoveQuality.BEST_MOVE
+                    )
+                ) {
+                    nextAnalyzed.san.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+            nextMistake?.bestMove?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+
+        val bestUci = candidateNotations.firstNotNullOfOrNull { candidate ->
+            ChessMoveUtils.sanOrUciToUci(candidate, afterFen)
+        } ?: return null
+
+        val bestSan = ChessMoveUtils.uciToSan(bestUci, afterFen)
+        val missedPlayerReply = when {
+            nextAnalyzed != null && nextAnalyzed.quality.isBad() ->
+                sanMoves.getOrNull(nextIdx)?.takeIf { it.isNotBlank() } ?: nextAnalyzed.san
+            nextMistake != null ->
+                sanMoves.getOrNull(nextIdx)?.takeIf { it.isNotBlank() } ?: nextMistake.userMove
+            else -> null
+        }?.takeIf { reply ->
+            val replyUci = ChessMoveUtils.sanOrUciToUci(reply, afterFen)
+            replyUci != null && !replyUci.equals(bestUci, ignoreCase = true)
+        }
+
+        val resolvedPlayed = playedSan.ifBlank { analyzed?.san ?: mistake?.userMove.orEmpty() }
+        return RetryChallengeSetup(
+            isPlayerMistake = false,
+            moverColor = moverColor,
+            moveNumber = moveNumber,
+            fenToPlay = afterFen,
+            playedSan = resolvedPlayed,
+            expectedBestUci = bestUci,
+            expectedBestSan = bestSan,
+            playedMistakeNotation = missedPlayerReply,
+            sourceMistake = mistake,
+            sourceAnalyzedMove = analyzed
+        )
+    }
 
     /**
      * Проверяет попытку пользователя исправить собственный ошибочный ход в позиции [fenBefore].
@@ -444,22 +709,13 @@ object GameReviewHelper {
         analyzedMoves: List<AnalyzedMove>,
         playerColor: ChessColor
     ): Int {
-        val playerMistakes = mistakes.filter {
-            it.color == playerColor && !it.fenBefore.isNullOrBlank() && it.bestMove.isNotBlank()
-        }
-        if (playerMistakes.isEmpty()) return 0
+        if (mistakes.isEmpty()) return 0
         val byMoveAndColor = analyzedMoves.associateBy { it.moveNumber to it.color }
-        val strict = playerMistakes.count { m ->
-            PuzzleQualityEvaluator.classifyMistake(m, byMoveAndColor[m.moveNumber to m.color]) !=
-                PuzzleKind.REJECTED
-        }
-        // Если есть реальные ошибки/зевки с FEN и bestMove, но строгий фильтр отсеял пограничные,
-        // учитываем ошибки с потерей >= 90 сП (они доступны через прицельный разбор партии).
-        return if (strict > 0) {
-            strict
-        } else {
-            playerMistakes.count { it.evaluationLoss >= 90 && it.bestMove != it.userMove }
-        }
+        return PuzzleQualityEvaluator.selectTrainableMistakes(
+            mistakes = mistakes,
+            analyzedByMoveAndColor = byMoveAndColor,
+            playerColor = playerColor
+        ).size
     }
 
     /**
@@ -576,10 +832,22 @@ object GameReviewHelper {
 
         val bullets = buildList {
             worstTurningPoint?.let { tp ->
-                val bestPart = tp.bestMoveSan?.let { " (сильнее было $it)" }.orEmpty()
+                val tpMistake = mistakes.find { it.moveNumber == tp.moveNumber && it.color == tp.color }
+                val tpAnalyzed = sorted.find { it.moveIndex == tp.moveIndex }
+                val parsed = parseMoveComment(tpMistake?.comment ?: tpAnalyzed?.comment)
+                val themeName = tpMistake?.themeId?.let { tid ->
+                    PredefinedThemes.getAll().find { it.id == tid }?.description
+                }
+                val reasonSuffix = when {
+                    parsed.isStructured && !parsed.reason.isNullOrBlank() ->
+                        " — ${parsed.reason.trimEnd('.')}"
+                    !themeName.isNullOrBlank() ->
+                        " (тема: ${themeName.lowercase(Locale.ROOT)})"
+                    else -> ""
+                }
                 val clkPart = if (tp.inTimeTrouble) " в цейтноте" else ""
                 add(
-                    "Переломный момент: ${tp.formattedMove}$clkPart снизил шансы с ${tp.winPercentBefore}% до ${tp.winPercentAfter}%$bestPart."
+                    "Переломный момент: ${tp.formattedMove}$clkPart снизил шансы с ${tp.winPercentBefore}% до ${tp.winPercentAfter}%$reasonSuffix."
                 )
             }
             if (timeTroubleMistakes > 0) {
@@ -654,4 +922,316 @@ object GameReviewHelper {
         MoveQuality.GREAT_MOVE,
         MoveQuality.BEST_MOVE
     )
+
+    data class RetryExerciseSaveResult(
+        val exercise: Exercise,
+        val createdNew: Boolean,
+        val recordedAssistedAttempt: Boolean
+    )
+
+    data class RetrySkillProfile(
+        val pattern: TacticalPattern,
+        val theme: TacticalTheme,
+        val isDefensive: Boolean
+    )
+
+    /**
+     * Определяет тактический навык ([pattern], [theme]) и игровую роль ([isDefensive]:
+     * защита/контрудар vs реализация преимущества/атака) для позиции интерактивного разбора,
+     * чтобы подобрать незнакомую проверочную позицию того же класса в «Проверить на другой позиции».
+     */
+    fun resolveRetrySkillProfile(
+        mistake: Mistake?,
+        analyzedMove: AnalyzedMove?,
+        moveNumber: Int,
+        isPlayerMistake: Boolean,
+        evalWhiteAfterOpponentMistake: Int? = null,
+        playerColor: ChessColor? = null,
+        fenToPlay: String? = null,
+        expectedBestUci: String? = null
+    ): RetrySkillProfile {
+        val playerSign = when {
+            playerColor != null -> if (playerColor == ChessColor.WHITE) 1 else -1
+            analyzedMove != null -> if (analyzedMove.color == ChessColor.WHITE) 1 else -1
+            mistake != null -> if (mistake.color == ChessColor.WHITE) 1 else -1
+            else -> 1
+        }
+
+        val isDefensive = if (isPlayerMistake) {
+            when {
+                mistake != null && analyzedMove != null -> {
+                    val kind = PuzzleQualityEvaluator.classifyMistake(mistake, analyzedMove)
+                    if (kind != PuzzleKind.REJECTED) {
+                        kind == PuzzleKind.DEFENSIVE_RESOURCE
+                    } else {
+                        val evalBeforePlayer = analyzedMove.evalBefore * playerSign
+                        mistake.themeId in setOf(16L, 17L) ||
+                            (evalBeforePlayer <= 40 && !ChessEngine.isMateScore(evalBeforePlayer))
+                    }
+                }
+                mistake != null -> mistake.themeId in setOf(16L, 17L)
+                analyzedMove != null -> {
+                    val evalBeforePlayer = analyzedMove.evalBefore * playerSign
+                    val evalAfterPlayer = analyzedMove.evalAfter * playerSign
+                    evalBeforePlayer <= 40 && evalAfterPlayer <= -120
+                }
+                else -> false
+            }
+        } else {
+            if (evalWhiteAfterOpponentMistake != null && playerColor != null) {
+                val playerEvalAfter = evalWhiteAfterOpponentMistake * playerSign
+                playerEvalAfter <= -120
+            } else {
+                false
+            }
+        }
+
+        val semanticPattern = classifySemanticRetryPattern(
+            fenToPlay = fenToPlay,
+            expectedBestUci = expectedBestUci,
+            isDefensive = isDefensive
+        )
+
+        val rawPattern = when (mistake?.themeId) {
+            1L -> TacticalPattern.FORK_KNIGHT
+            2L -> TacticalPattern.PIN_RELATIVE
+            3L -> TacticalPattern.SKEWER
+            4L -> TacticalPattern.DISCOVERED_ATTACK
+            5L -> TacticalPattern.DOUBLE_CHECK
+            6L -> TacticalPattern.REMOVING_DEFENDER
+            7L -> TacticalPattern.BACK_RANK_MATE
+            14L, 15L -> TacticalPattern.ENDGAME_TECHNIQUE
+            16L, 17L -> semanticPattern ?: TacticalPattern.DEFENSIVE_MOVE
+            else -> when {
+                semanticPattern != null -> semanticPattern
+                isDefensive -> TacticalPattern.DEFENSIVE_MOVE
+                analyzedMove != null &&
+                    ChessEngine.isMateScore(analyzedMove.evalBefore * playerSign) &&
+                    analyzedMove.evalBefore * playerSign > 0 ->
+                    TacticalPattern.BACK_RANK_MATE
+                !isPlayerMistake &&
+                    evalWhiteAfterOpponentMistake != null &&
+                    ChessEngine.isMateScore(evalWhiteAfterOpponentMistake * playerSign) &&
+                    evalWhiteAfterOpponentMistake * playerSign > 0 ->
+                    TacticalPattern.BACK_RANK_MATE
+                moveNumber >= 35 || isEndgameFen(fenToPlay) -> TacticalPattern.ENDGAME_TECHNIQUE
+                else -> TacticalPattern.CALCULATION
+            }
+        }
+
+        val pattern = if (isDefensive &&
+            (rawPattern == TacticalPattern.CALCULATION || rawPattern == TacticalPattern.ENDGAME_TECHNIQUE)
+        ) {
+            TacticalPattern.DEFENSIVE_MOVE
+        } else {
+            rawPattern
+        }
+
+        val baseTheme = themeForPattern(pattern)
+        val theme = if (isDefensive && baseTheme != TacticalTheme.MATE) {
+            TacticalTheme.KING_SAFETY
+        } else {
+            baseTheme
+        }
+        return RetrySkillProfile(
+            pattern = pattern,
+            theme = theme,
+            isDefensive = isDefensive
+        )
+    }
+
+    private fun classifySemanticRetryPattern(
+        fenToPlay: String?,
+        expectedBestUci: String?,
+        isDefensive: Boolean
+    ): TacticalPattern? {
+        if (fenToPlay.isNullOrBlank() || expectedBestUci.isNullOrBlank()) return null
+        val board = runCatching { Board().apply { loadFromFen(fenToPlay) } }.getOrNull() ?: return null
+        val bestUci = ChessMoveUtils.sanOrUciToUci(expectedBestUci, fenToPlay) ?: return null
+        val bestMove = ChessMoveUtils.parseUciMove(board, bestUci) ?: return null
+        val movingPiece = board.getPiece(bestMove.from)
+
+        val after = Board().apply { loadFromFen(board.fen) }
+        if (after.doMove(bestMove)) {
+            if (after.isMated) {
+                return if (movingPiece.pieceType == PieceType.KNIGHT) {
+                    TacticalPattern.SMOTHERED_MATE
+                } else {
+                    TacticalPattern.BACK_RANK_MATE
+                }
+            }
+            if (isDefensive && after.isStaleMate) {
+                return TacticalPattern.STALEMATE_TRICK
+            }
+        }
+
+        if (isDefensive) {
+            return if (PuzzleQualityEvaluator.isCounterAttackingDefense(board, listOf(bestUci))) {
+                TacticalPattern.COUNTER_ATTACK
+            } else {
+                TacticalPattern.DEFENSIVE_MOVE
+            }
+        }
+
+        if (bestMove.promotion != Piece.NONE) {
+            return TacticalPattern.PAWN_BREAKTHROUGH
+        }
+
+        if (SemanticMistakeAnalyzer.isDoubleCheckMove(board, bestUci)) {
+            return TacticalPattern.DOUBLE_CHECK
+        }
+
+        val motif = SemanticMistakeAnalyzer.detectStaticMotif(board, bestUci) ?: return null
+        return when (motif) {
+            TacticalMotif.FORK -> when (movingPiece.pieceType) {
+                PieceType.KNIGHT -> TacticalPattern.FORK_KNIGHT
+                PieceType.BISHOP -> TacticalPattern.FORK_BISHOP
+                PieceType.ROOK -> TacticalPattern.FORK_ROOK
+                PieceType.QUEEN -> TacticalPattern.FORK_QUEEN
+                PieceType.PAWN -> TacticalPattern.FORK_PAWN
+                else -> TacticalPattern.FORK_KNIGHT
+            }
+            TacticalMotif.PIN -> if (SemanticMistakeAnalyzer.createsPinToKing(board, bestMove, movingPiece)) {
+                TacticalPattern.PIN_ABSOLUTE
+            } else {
+                TacticalPattern.PIN_RELATIVE
+            }
+            else -> TacticalPattern.fromMotif(motif)
+        }
+    }
+
+    private fun isEndgameFen(fen: String?): Boolean {
+        if (fen.isNullOrBlank()) return false
+        val board = runCatching { Board().apply { loadFromFen(fen) } }.getOrNull() ?: return false
+        var nonPawnMaterial = 0
+        for (sq in Square.values()) {
+            if (sq == Square.NONE) continue
+            val p = board.getPiece(sq)
+            if (p == Piece.NONE || p.pieceType == PieceType.KING || p.pieceType == PieceType.PAWN) continue
+            nonPawnMaterial += ChessMoveUtils.pieceValue(p.pieceType)
+        }
+        return nonPawnMaterial <= 2600
+    }
+
+    /**
+     * Сохраняет позицию из интерактивного режима «Исправить ошибку» в персональную очередь
+     * интервального повторения без дублирования уже существующего упражнения и с честным
+     * учётом подсказок/показанного ответа (не выдавая повтор ответа за самостоятельное решение).
+     */
+    suspend fun saveRetryPositionToRepetition(
+        userId: Long,
+        gameId: Long?,
+        moveNumber: Int,
+        fenBefore: String,
+        expectedBestRaw: String,
+        hintLevel: Int,
+        answerRevealedBeforeRetry: Boolean,
+        attemptsCount: Int,
+        isPlayerMistake: Boolean,
+        analyzedMove: AnalyzedMove?,
+        mistake: Mistake?,
+        exerciseRepository: ExerciseRepository,
+        nowMs: Long = System.currentTimeMillis()
+    ): RetryExerciseSaveResult? {
+        if (userId <= 0L || fenBefore.isBlank()) return null
+        val bestUci = ChessMoveUtils.sanOrUciToUci(expectedBestRaw, fenBefore) ?: return null
+
+        val existing = if (gameId != null && gameId > 0L && isPlayerMistake) {
+            exerciseRepository.findBySourceGameAndMove(gameId, moveNumber)
+        } else {
+            null
+        } ?: exerciseRepository.findUserExerciseByFen(userId, fenBefore)
+
+        val exercise = if (existing != null) {
+            existing
+        } else {
+            val profile = resolveRetrySkillProfile(
+                mistake = mistake,
+                analyzedMove = analyzedMove,
+                moveNumber = moveNumber,
+                isPlayerMistake = isPlayerMistake,
+                fenToPlay = fenBefore,
+                expectedBestUci = bestUci
+            )
+            val features = if (profile.isDefensive) {
+                listOf(ExerciseMetadata.defensiveGoalTag())
+            } else {
+                emptyList()
+            }
+            val loss = mistake?.evaluationLoss ?: analyzedMove?.evalLoss ?: 150
+            val diff = when {
+                loss >= 400 -> 45
+                loss >= 200 -> 55
+                else -> 65
+            }
+            exerciseRepository.saveExercise(
+                Exercise(
+                    fenPosition = fenBefore,
+                    solutionMoves = listOf(bestUci),
+                    tacticalPattern = profile.pattern,
+                    patternClusterId = "${profile.pattern.name}_MEDIUM",
+                    difficultyRating = diff,
+                    patternFeatures = features,
+                    theme = profile.theme,
+                    createdFrom = ExerciseSource.MISTAKE,
+                    sourceGameId = gameId,
+                    sourceMoveNumber = if (isPlayerMistake) moveNumber else null,
+                    createdAt = nowMs
+                )
+            )
+        }
+
+        val savedId = exercise.id
+        val solutionWasShown = answerRevealedBeforeRetry || hintLevel >= 2
+        val hintUsage = when {
+            solutionWasShown -> HintUsage.FULL_SOLUTION
+            hintLevel == 1 -> HintUsage.PIECE_HIGHLIGHT
+            else -> HintUsage.NONE
+        }
+        val retries = (attemptsCount - 1).coerceAtLeast(0)
+        val recordedAssisted = savedId != null && (solutionWasShown || hintUsage != HintUsage.NONE || retries > 0)
+
+        if (recordedAssisted && savedId != null) {
+            val taggedMoves = AttemptMetadata.buildTaggedMoves(
+                rawUciMoves = listOf(bestUci),
+                hintUsage = hintUsage,
+                retryCount = retries,
+                solutionRevealed = solutionWasShown
+            )
+            exerciseRepository.saveAttempt(
+                ExerciseAttempt(
+                    userId = userId,
+                    exerciseId = savedId,
+                    solved = !solutionWasShown,
+                    timeSpentSeconds = 2,
+                    movesMade = taggedMoves,
+                    attemptedAt = nowMs
+                )
+            )
+        }
+
+        return RetryExerciseSaveResult(
+            exercise = exercise,
+            createdNew = existing == null,
+            recordedAssistedAttempt = recordedAssisted
+        )
+    }
+
+    private fun themeForPattern(pattern: TacticalPattern): TacticalTheme = when {
+        pattern.name.startsWith("FORK") || pattern == TacticalPattern.DECOY -> TacticalTheme.FORK
+        pattern.name.startsWith("PIN") || pattern == TacticalPattern.SKEWER -> TacticalTheme.PIN
+        pattern.name.startsWith("DISCOVERED") || pattern == TacticalPattern.DOUBLE_CHECK ->
+            TacticalTheme.DISCOVERED_ATTACK
+        pattern == TacticalPattern.HANGING_PIECE ||
+            pattern == TacticalPattern.TRAPPED_PIECE ||
+            pattern == TacticalPattern.QUEEN_TRAP ->
+            TacticalTheme.MATERIAL_LOSS
+        pattern == TacticalPattern.DEFENSIVE_MOVE ||
+            pattern == TacticalPattern.COUNTER_ATTACK ||
+            pattern == TacticalPattern.STALEMATE_TRICK ||
+            pattern == TacticalPattern.PERPETUAL_CHECK ->
+            TacticalTheme.KING_SAFETY
+        "MATE" in pattern.name -> TacticalTheme.MATE
+        else -> TacticalTheme.TACTIC
+    }
 }

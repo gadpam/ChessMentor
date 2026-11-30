@@ -1,20 +1,27 @@
 package com.example.chessmentor.presentation.ui.components.screen
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,7 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,18 +44,20 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LastPage
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -57,7 +65,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -76,21 +83,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.res.vectorResource
 import com.example.chessmentor.R
 import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.training.SessionSummary
-import com.example.chessmentor.domain.training.TrainingLabels
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.example.chessmentor.presentation.ui.components.BoardThemes
@@ -102,6 +116,7 @@ import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalett
 import com.example.chessmentor.presentation.viewmodel.ChessMentorViewModelFactory
 import com.example.chessmentor.presentation.viewmodel.HintLevel
 import com.example.chessmentor.presentation.viewmodel.SessionStats
+import com.example.chessmentor.presentation.viewmodel.SmartSessionStepStatus
 import com.example.chessmentor.presentation.viewmodel.TrainingSoundEvent
 import com.example.chessmentor.presentation.viewmodel.TrainingUiState
 import com.example.chessmentor.presentation.viewmodel.TrainingViewModel
@@ -142,6 +157,16 @@ fun TrainingScreen(
     }
 
     val uiState by viewModel.uiState
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onPauseTraining()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Сообщаем навигации о количестве задач на повторение — для бейджа на вкладке «Задачи»
     LaunchedEffect(uiState.dueReviewCount) {
@@ -156,10 +181,14 @@ fun TrainingScreen(
                 viewModel.init(user, initialMode = targetMode) { updated ->
                     currentOnUserUpdated(updated)
                 }
-                if (initialModeKey != null) {
-                    currentOnModeConsumed()
-                }
+            } else {
+                viewModel.showInitializationError("Не удалось загрузить профиль пользователя.")
             }
+        } else {
+            viewModel.showInitializationError("Войдите в профиль, чтобы начать тренировку.")
+        }
+        if (initialModeKey != null) {
+            currentOnModeConsumed()
         }
     }
 
@@ -208,6 +237,12 @@ fun TrainingScreen(
         pendingPromotion = null
     }
 
+    BackHandler(enabled = uiState.isFreeAnalysisMode) {
+        selectedSquare = null
+        pendingPromotion = null
+        viewModel.onToggleFreeAnalysis()
+    }
+
     // Вычисляем легальные ходы выбранной фигуры (отдельно тихие ходы и взятия, включая взятие на проходе)
     val (legalMoveSquares, legalCaptureSquares) = remember(uiState.board.fen, selectedSquare) {
         val from = selectedSquare
@@ -243,28 +278,64 @@ fun TrainingScreen(
         }.toSet()
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+    val topInset = paddingValues.calculateTopPadding()
+    val bottomInset = paddingValues.calculateBottomPadding()
+    val startInset = paddingValues.calculateStartPadding(layoutDirection)
+    val endInset = paddingValues.calculateEndPadding(layoutDirection)
+
     Scaffold(
-        modifier = Modifier.padding(paddingValues).consumeWindowInsets(paddingValues),
+        modifier = Modifier.consumeWindowInsets(paddingValues),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
+                    .padding(top = topInset, start = startInset, end = endInset)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    IconButton(onClick = onLeaveTraining) {
+                    IconButton(onClick = onLeaveTraining, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Выйти из тренировки")
                     }
-                    ModePicker(
-                        selectedMode = uiState.mode,
-                        dueReviewCount = uiState.dueReviewCount,
-                        enabled = !uiState.isLoading && !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment,
-                        onSelectMode = { mode ->
-                            selectedSquare = null
-                            pendingPromotion = null
-                            viewModel.selectMode(mode)
+                    Box(modifier = Modifier.weight(1f)) {
+                        ModePicker(
+                            selectedMode = uiState.mode,
+                            dueReviewCount = uiState.dueReviewCount,
+                            enabled = !uiState.isLoading && !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment,
+                            onSelectMode = { mode ->
+                                selectedSquare = null
+                                pendingPromotion = null
+                                viewModel.selectMode(mode)
+                            }
+                        )
+                    }
+                    val canPauseOrResume = !uiState.isLoading &&
+                        uiState.hasActiveExercise &&
+                        !uiState.isSolved &&
+                        !uiState.isSolutionRevealed &&
+                        !uiState.isAnimatingIntro &&
+                        !uiState.isAnimatingPunishment &&
+                        !uiState.checkUnavailable
+                    if (canPauseOrResume) {
+                        IconButton(
+                            onClick = {
+                                selectedSquare = null
+                                pendingPromotion = null
+                                if (uiState.isPaused) {
+                                    viewModel.onResumeTraining()
+                                } else {
+                                    viewModel.onPauseTraining()
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (uiState.isPaused) "Продолжить тренировку" else "Пауза"
+                            )
                         }
-                    )
+                    }
                 }
                 SessionHeader(
                     stats = uiState.sessionStats,
@@ -280,6 +351,9 @@ fun TrainingScreen(
             if (!uiState.isLoading && uiState.hasActiveExercise) {
                 BottomControlPanel(
                     uiState = uiState,
+                    bottomInset = bottomInset,
+                    startInset = startInset,
+                    endInset = endInset,
                     onRetryCheck = viewModel::retryMoveCheck,
                     onReturnFromCheck = viewModel::returnFromMoveCheck,
                     onNextExercise = {
@@ -327,6 +401,11 @@ fun TrainingScreen(
                     onPlayEngineBest = {
                         selectedSquare = null
                         viewModel.onPlayEngineBestInAnalysis()
+                    },
+                    onResumeTraining = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        viewModel.onResumeTraining()
                     }
                 )
             }
@@ -339,6 +418,7 @@ fun TrainingScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .padding(start = startInset, end = endInset, bottom = bottomInset)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -366,23 +446,28 @@ fun TrainingScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .padding(start = startInset, end = endInset, bottom = bottomInset)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 )
             }
 
             !uiState.hasActiveExercise -> {
-                val isFromGame = uiState.mode is TrainingMode.FromGame && onReturnToGame != null
+                val isFromGame = (uiState.mode is TrainingMode.FromGame || uiState.mode is TrainingMode.SkillTransfer) &&
+                    onReturnToGame != null
                 val action = when {
+                    uiState.isInitializationError -> Pair(onLeaveTraining, "Вернуться назад")
                     isFromGame -> Pair(onReturnToGame, "Вернуться к разбору партии")
                     uiState.hasNoUserMistakes -> Pair(onNavigateToUpload, "Загрузить партию (PGN)")
                     else -> Pair({ viewModel.selectMode(TrainingMode.All) }, "Открыть общий тактический банк")
                 }
                 BrandEmptyState(
+                    painter = painterResource(R.drawable.ic_empty_training),
                     title = uiState.feedbackMessage ?: "Нет доступных задач в выбранном режиме.",
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .padding(start = startInset, end = endInset, bottom = bottomInset)
                         .padding(24.dp),
                     onAction = action.first,
                     actionLabel = action.second
@@ -390,50 +475,69 @@ fun TrainingScreen(
             }
 
             else -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // Прогресс структурированной сессии (10 задач)
-                    if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
-                        SmartSessionProgressBar(uiState = uiState)
+                val solveBorderColor by animateColorAsState(
+                    if (uiState.isSolved) LocalChessPalette.current.positive else MaterialTheme.colorScheme.outlineVariant,
+                    animationSpec = tween(300),
+                    label = "solveBorder"
+                )
+                val isFreeAnalysis = uiState.isFreeAnalysisMode &&
+                    (uiState.isSolved || uiState.isSolutionRevealed) &&
+                    !uiState.isAnimatingIntro &&
+                    !uiState.isAnimatingPunishment
+                val canSolveMove = !uiState.isSolved &&
+                    !uiState.isSolutionRevealed &&
+                    !uiState.isInputLocked &&
+                    !uiState.isAnimatingIntro &&
+                    !uiState.isAnimatingPunishment
+                val canInteract = canSolveMove || isFreeAnalysis
+                val movableSide = if (isFreeAnalysis) uiState.board.sideToMove else uiState.playerSide
+                val handleSquareClick: ((Square) -> Unit)? = if (canInteract) {
+                    { square ->
+                        val from = selectedSquare
+                        val clickedPiece = uiState.board.getPiece(square)
+
+                        when {
+                            from == null -> {
+                                if (clickedPiece != Piece.NONE && clickedPiece.pieceSide == movableSide) {
+                                    selectedSquare = square
+                                }
+                            }
+                            square == from -> {
+                                selectedSquare = null
+                            }
+                            clickedPiece != Piece.NONE && clickedPiece.pieceSide == movableSide -> {
+                                selectedSquare = square
+                            }
+                            square !in legalMoveSquares && square !in legalCaptureSquares -> {
+                                selectedSquare = null
+                            }
+                            ChessMoveUtils.isPawnPromotion(uiState.board, from, square) -> {
+                                pendingPromotion = from to square
+                                selectedSquare = null
+                            }
+                            else -> {
+                                val move = ChessMoveUtils.createMove(from, square, movableSide)
+                                selectedSquare = null
+                                viewModel.onMoveMade(move)
+                            }
+                        }
                     }
+                } else {
+                    null
+                }
 
-                    // Компактная информационная строка текущей задачи
-                    ExerciseMetaStrip(uiState = uiState)
-
-                    // Шахматная доска
-                    val solveBorderColor by animateColorAsState(
-                        if (uiState.isSolved) LocalChessPalette.current.positive else MaterialTheme.colorScheme.outlineVariant,
-                        animationSpec = tween(300)
-                    )
+                val boardSlot: @Composable (Modifier) -> Unit = { boxModifier ->
                     Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                        modifier = boxModifier
+                            .aspectRatio(1f)
                             .graphicsLayer { translationX = shakeOffset.value }
                             .border(
                                 width = (3f * solvePulse.value).dp,
                                 color = solveBorderColor.copy(alpha = 0.3f + 0.7f * solvePulse.value),
                                 shape = RoundedCornerShape(8.dp)
-                            ),
-                        contentAlignment = Alignment.Center
+                            )
+                            .clip(RoundedCornerShape(6.dp))
                     ) {
-                        val isFreeAnalysis = uiState.isFreeAnalysisMode &&
-                            (uiState.isSolved || uiState.isSolutionRevealed) &&
-                            !uiState.isAnimatingIntro &&
-                            !uiState.isAnimatingPunishment
-                        val canSolveMove = !uiState.isSolved &&
-                            !uiState.isSolutionRevealed &&
-                            !uiState.isInputLocked &&
-                            !uiState.isAnimatingIntro &&
-                            !uiState.isAnimatingPunishment
-                        val canInteract = canSolveMove || isFreeAnalysis
-                        val movableSide = if (isFreeAnalysis) uiState.board.sideToMove else uiState.playerSide
-
                         ChessBoard(
                             board = uiState.board,
                             highlightedSquares = hintHighlights,
@@ -445,52 +549,106 @@ fun TrainingScreen(
                             theme = boardTheme,
                             flipped = uiState.playerSide == Side.BLACK,
                             showCoordinates = true,
-                            onSquareClick = if (canInteract) { square ->
-                                val from = selectedSquare
-                                val clickedPiece = uiState.board.getPiece(square)
-
-                                when {
-                                    from == null -> {
-                                        if (clickedPiece != Piece.NONE && clickedPiece.pieceSide == movableSide) {
-                                            selectedSquare = square
-                                        }
-                                    }
-                                    square == from -> {
-                                        selectedSquare = null
-                                    }
-                                    clickedPiece != Piece.NONE && clickedPiece.pieceSide == movableSide -> {
-                                        selectedSquare = square
-                                    }
-                                    square !in legalMoveSquares && square !in legalCaptureSquares -> {
-                                        selectedSquare = null
-                                    }
-                                    ChessMoveUtils.isPawnPromotion(uiState.board, from, square) -> {
-                                        pendingPromotion = from to square
-                                        selectedSquare = null
-                                    }
-                                    else -> {
-                                        val move = ChessMoveUtils.createMove(from, square, movableSide)
-                                        selectedSquare = null
-                                        viewModel.onMoveMade(move)
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(6.dp))
+                            onSquareClick = handleSquareClick,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
+                }
 
-                    // Панель обратной связи / подсказки / объяснения ошибки
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        UnifiedFeedbackPanel(uiState = uiState)
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(start = startInset, end = endInset)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    val isCompactLandscape = maxWidth > maxHeight && maxHeight < 460.dp
+                    val isVeryShortPortrait = !isCompactLandscape && maxHeight < 280.dp
+
+                    when {
+                        isCompactLandscape -> {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    boardSlot(Modifier)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
+                                        SmartSessionProgressBar(uiState = uiState)
+                                    }
+                                    ExerciseMetaStrip(uiState = uiState)
+                                    UnifiedFeedbackPanel(uiState = uiState)
+                                }
+                            }
+                        }
+
+                        isVeryShortPortrait -> {
+                            val scrollBoardSide = (maxWidth - 20.dp).coerceIn(180.dp, 280.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
+                                    SmartSessionProgressBar(uiState = uiState)
+                                }
+                                ExerciseMetaStrip(uiState = uiState)
+                                boardSlot(Modifier.size(scrollBoardSide))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    UnifiedFeedbackPanel(uiState = uiState)
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
+                                    SmartSessionProgressBar(uiState = uiState)
+                                }
+                                ExerciseMetaStrip(uiState = uiState)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    boardSlot(Modifier)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    UnifiedFeedbackPanel(uiState = uiState)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -499,46 +657,20 @@ fun TrainingScreen(
 
     pendingPromotion?.let { (from, to) ->
         val promoSide = if (uiState.isFreeAnalysisMode) uiState.board.sideToMove else uiState.playerSide
-        val options = remember(promoSide) {
-            if (promoSide == Side.WHITE) {
-                listOf(
-                    Triple(PieceType.QUEEN, "♕", "Ферзь"),
-                    Triple(PieceType.ROOK, "♖", "Ладья"),
-                    Triple(PieceType.BISHOP, "♗", "Слон"),
-                    Triple(PieceType.KNIGHT, "♘", "Конь")
+        com.example.chessmentor.presentation.ui.components.PawnPromotionDialog(
+            side = promoSide,
+            onSelect = { pieceType ->
+                pendingPromotion = null
+                val promotionMove = ChessMoveUtils.createMove(
+                    from = from,
+                    to = to,
+                    side = promoSide,
+                    promotion = pieceType
                 )
-            } else {
-                listOf(
-                    Triple(PieceType.QUEEN, "♛", "Ферзь"),
-                    Triple(PieceType.ROOK, "♜", "Ладья"),
-                    Triple(PieceType.BISHOP, "♝", "Слон"),
-                    Triple(PieceType.KNIGHT, "♞", "Конь")
-                )
-            }
-        }
-        Box(Modifier.fillMaxWidth()) {
-            DropdownMenu(
-                expanded = true,
-                onDismissRequest = { pendingPromotion = null }
-            ) {
-                options.forEach { (pieceType, symbol, title) ->
-                    DropdownMenuItem(
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        text = { Text("$symbol $title", fontWeight = FontWeight.Medium) },
-                        onClick = {
-                            pendingPromotion = null
-                            val promotionMove = ChessMoveUtils.createMove(
-                                from = from,
-                                to = to,
-                                side = promoSide,
-                                promotion = pieceType
-                            )
-                            viewModel.onMoveMade(promotionMove)
-                        }
-                    )
-                }
-            }
-        }
+                viewModel.onMoveMade(promotionMove)
+            },
+            onDismiss = { pendingPromotion = null }
+        )
     }
 }
 
@@ -556,16 +688,36 @@ internal fun ModePicker(
         onSelectMode(mode)
     }
     Box {
-        TextButton(onClick = { choosingTheme = false; expanded = true }, enabled = enabled) {
-            Column {
-                Text("Режим тренировки", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(selectedMode.displayName, style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold)
+        TextButton(
+            onClick = { choosingTheme = false; expanded = true },
+            enabled = enabled,
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    "Режим тренировки",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    selectedMode.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Icon(Icons.Default.ArrowDropDown, contentDescription = "Сменить режим")
         }
-        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = {
+                expanded = false
+                choosingTheme = false
+            }
+        ) {
             if (choosingTheme) {
                 DropdownMenuItem(text = { Text("Назад к режимам") }, onClick = { choosingTheme = false },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) })
@@ -574,15 +726,25 @@ internal fun ModePicker(
             val modes = if (choosingTheme) {
                 TrainingMode.selectableThemes.map { TrainingMode.ByTheme(it) }
             } else {
-                listOfNotNull((selectedMode as? TrainingMode.FromGame)?.copy(focusMoveNumber = null),
+                listOfNotNull(
+                    (selectedMode as? TrainingMode.FromGame)?.copy(focusMoveNumber = null),
+                    selectedMode as? TrainingMode.SkillTransfer,
                     TrainingMode.Daily, TrainingMode.SmartSession, TrainingMode.All, TrainingMode.MyMistakes,
-                    TrainingMode.WeakPatterns, TrainingMode.PatternVision, TrainingMode.DeepCalculation, TrainingMode.Defense)
+                    TrainingMode.WeakPatterns, TrainingMode.PatternVision, TrainingMode.DeepCalculation, TrainingMode.Defense
+                )
             }
             modes.forEach { mode ->
+                val isCurrentMode = mode == selectedMode ||
+                    (mode is TrainingMode.FromGame && selectedMode is TrainingMode.FromGame) ||
+                    (mode is TrainingMode.SkillTransfer && selectedMode is TrainingMode.SkillTransfer)
                 DropdownMenuItem(
+                    modifier = Modifier.semantics {
+                        selected = isCurrentMode
+                        role = Role.RadioButton
+                    },
                     text = { Text(if (mode == TrainingMode.WeakPatterns && dueReviewCount > 0)
                         "${mode.displayName} · повторить: $dueReviewCount" else mode.displayName) },
-                    trailingIcon = if (mode == selectedMode || (mode is TrainingMode.FromGame && selectedMode is TrainingMode.FromGame)) {
+                    trailingIcon = if (isCurrentMode) {
                         { Icon(Icons.Default.Check, contentDescription = "Выбрано") }
                     } else null,
                     onClick = { choose(mode) }
@@ -590,58 +752,116 @@ internal fun ModePicker(
             }
             if (!choosingTheme) {
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text("По тактической теме") }, onClick = { choosingTheme = true },
-                    trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
+                DropdownMenuItem(
+                    modifier = Modifier.semantics {
+                        contentDescription = "По тактической теме — открыть список тем"
+                    },
+                    text = { Text("По тактической теме") },
+                    onClick = { choosingTheme = true },
+                    trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SmartSessionProgressBar(uiState: TrainingUiState) {
+internal fun SmartSessionProgressBar(uiState: TrainingUiState) {
     val total = uiState.sessionTotalSteps.coerceAtLeast(1)
     val step = uiState.sessionStepNumber.coerceIn(1, total)
-    val completed = if (uiState.isSolved || uiState.isSolutionRevealed) step else (step - 1)
-    val progress = (completed.toFloat() / total.toFloat()).coerceIn(0.05f, 1f)
     val phaseText = uiState.sessionPhase?.let { phase ->
         if (uiState.isSolved || uiState.isSolutionRevealed) phase.displayName else phase.preSolveLabel
     } ?: "Тренировка"
+    val palette = LocalChessPalette.current
+
+    val statuses = if (uiState.sessionStepStatuses.size >= total) {
+        uiState.sessionStepStatuses.take(total)
+    } else {
+        List(total) { idx ->
+            when {
+                idx < step - 1 -> SmartSessionStepStatus.CLEAN
+                idx == step - 1 -> when {
+                    uiState.isSolved -> SmartSessionStepStatus.CLEAN
+                    uiState.isSolutionRevealed -> SmartSessionStepStatus.FAILED
+                    else -> SmartSessionStepStatus.CURRENT
+                }
+                else -> SmartSessionStepStatus.PENDING
+            }
+        }
+    }
+
+    val cleanCount = if (uiState.sessionStepStatuses.isNotEmpty()) {
+        uiState.sessionCleanCount
+    } else {
+        statuses.count { it == SmartSessionStepStatus.CLEAN }
+    }
+    val failedCount = uiState.sessionFailedCount
+    val skippedCount = uiState.sessionSkippedCount
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 2.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Задача $step из $total • $phaseText",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
-                text = "Чисто: ${uiState.sessionStats.cleanFirstTrySolved}",
+                text = buildString {
+                    append("Чисто: $cleanCount")
+                    if (failedCount > 0) append(" · Ошибок: $failedCount")
+                    if (skippedCount > 0) append(" · Проп.: $skippedCount")
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
-        LinearProgressIndicator(
-            progress = { progress },
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-        )
+                .height(5.dp)
+                .semantics {
+                    contentDescription = "Прогресс сессии: задача $step из $total, чисто $cleanCount"
+                },
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            statuses.forEach { status ->
+                val color = when (status) {
+                    SmartSessionStepStatus.CLEAN -> palette.positive
+                    SmartSessionStepStatus.SOLVED_WITH_ASSIST -> palette.caution
+                    SmartSessionStepStatus.FAILED -> palette.negative
+                    SmartSessionStepStatus.SKIPPED -> MaterialTheme.colorScheme.outlineVariant
+                    SmartSessionStepStatus.CURRENT -> MaterialTheme.colorScheme.primary
+                    SmartSessionStepStatus.PENDING -> MaterialTheme.colorScheme.surfaceVariant
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(color)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun SessionSummaryCard(
+internal fun SessionSummaryCard(
     summary: SessionSummary,
     onRestartSession: () -> Unit,
     onSwitchToFreeTraining: () -> Unit,
@@ -678,10 +898,21 @@ private fun SessionSummaryCard(
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
+                val attemptedCount = (summary.totalExercises - summary.skippedCount).coerceAtLeast(0)
+                val subtitleText = when {
+                    attemptedCount == 0 -> "Все ${summary.totalExercises} задач пропущены без попыток"
+                    summary.skippedCount > 0 ->
+                        "Попыток: $attemptedCount из ${summary.totalExercises} · чисто: ${summary.cleanFirstTryCount}, с ошибками: ${summary.failedOrRevealedCount}, пропущено: ${summary.skippedCount}"
+                    summary.failedOrRevealedCount > 0 ->
+                        "Сессия из ${summary.totalExercises} задач: чисто ${summary.cleanFirstTryCount}, с ошибками ${summary.failedOrRevealedCount}"
+                    else ->
+                        "Сессия из ${summary.totalExercises} задач завершена: чисто ${summary.cleanFirstTryCount} из ${summary.totalExercises}"
+                }
                 Text(
-                    text = "Сессия из ${summary.totalExercises} задач завершена",
+                    text = subtitleText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -692,11 +923,21 @@ private fun SessionSummaryCard(
                 ) {
                     SummaryStatPill(
                         label = "С 1-й попытки",
-                        value = "${summary.cleanFirstTryCount}/${summary.totalExercises} (${summary.firstTryAccuracyPercent}%)"
+                        value = if (attemptedCount > 0) {
+                            "${summary.cleanFirstTryCount}/$attemptedCount (${summary.firstTryAccuracyPercent}%)"
+                        } else {
+                            "0/0"
+                        }
                     )
+                    if (summary.skippedCount > 0) {
+                        SummaryStatPill(
+                            label = "Пропущено",
+                            value = "${summary.skippedCount}"
+                        )
+                    }
                     SummaryStatPill(
                         label = "Ср. время",
-                        value = "${summary.averageTimeSeconds} с"
+                        value = if (summary.averageTimeSeconds > 0) "${summary.averageTimeSeconds} с" else "—"
                     )
                 }
 
@@ -707,7 +948,7 @@ private fun SessionSummaryCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Поспешных первых ходов: ${summary.impulsiveMistakeCount}",
+                            text = "Поспешных ходов: ${summary.impulsiveMistakeCount}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -745,7 +986,7 @@ private fun SessionSummaryCard(
             onClick = onRestartSession,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(Icons.Default.PlayArrow, contentDescription = "Начать новую сессию")
@@ -758,7 +999,7 @@ private fun SessionSummaryCard(
                 onClick = onPracticeWeakPatterns,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp),
+                    .heightIn(min = 48.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Закрепить слабые темы")
@@ -767,7 +1008,9 @@ private fun SessionSummaryCard(
 
         TextButton(
             onClick = onSwitchToFreeTraining,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
         ) {
             Text("Перейти в свободную тренировку")
         }
@@ -895,6 +1138,7 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     var showDetails by remember { mutableStateOf(false) }
+    val hasMoreDetails = details.size > 1 || (uiState.feedbackMessage?.contains('\n') == true)
     Surface(
         onClick = { showDetails = true },
         modifier = Modifier.fillMaxWidth(),
@@ -902,55 +1146,70 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         color = containerColor
     ) {
         Row(
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(headline, modifier = Modifier.weight(1f), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            if (hasMoreDetails) {
+                Text(
+                    text = "Подробнее",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             Icon(Icons.Default.Info, contentDescription = "Открыть пояснение")
         }
     }
     if (showDetails) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AnimatedVisibility(
-                visible = showDetails,
-                enter = fadeIn(initialAlpha = 0f, animationSpec = tween(250)),
-                exit = fadeOut(targetAlpha = 0f, animationSpec = tween(250))
+        Dialog(onDismissRequest = { showDetails = false }) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
             ) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text(
+                        text = "Пояснение к задаче",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            text = "Пояснение к задаче",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                         Text(
                             text = details.joinToString("\n\n"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(
-                            onClick = { showDetails = false },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("К доске")
-                        }
+                    }
+                    Button(
+                        onClick = { showDetails = false },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("К доске")
                     }
                 }
             }
@@ -958,6 +1217,7 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SessionHeader(
     stats: SessionStats,
@@ -970,20 +1230,21 @@ private fun SessionHeader(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Check, contentDescription = "Решено", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                Text(stats.solved.toString(), fontWeight = FontWeight.Bold)
+                Text(stats.solved.toString(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Close, contentDescription = "Ошибки", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                Text(stats.failed.toString(), fontWeight = FontWeight.Bold)
+                Text(stats.failed.toString(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
             }
             if (stats.currentStreak > 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -995,9 +1256,9 @@ private fun SessionHeader(
                     )
                     Text(
                         text = "${stats.currentStreak}",
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        fontSize = 14.sp
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }
@@ -1022,8 +1283,10 @@ private fun SessionHeader(
                         } else {
                             MaterialTheme.colorScheme.inverseOnSurface
                         },
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -1047,9 +1310,13 @@ private fun SessionHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BottomControlPanel(
+internal fun BottomControlPanel(
     uiState: TrainingUiState,
+    bottomInset: Dp,
+    startInset: Dp,
+    endInset: Dp,
     onRetryCheck: () -> Unit,
     onReturnFromCheck: () -> Unit,
     onNextExercise: () -> Unit,
@@ -1063,7 +1330,8 @@ private fun BottomControlPanel(
     onReviewLast: () -> Unit,
     onToggleFreeAnalysis: () -> Unit,
     onUndoAnalysis: () -> Unit,
-    onPlayEngineBest: () -> Unit
+    onPlayEngineBest: () -> Unit,
+    onResumeTraining: () -> Unit = {}
 ) {
     val isFinished = uiState.isSolved || uiState.isSolutionRevealed
     val controlsEnabled = !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment && !uiState.isInputLocked
@@ -1076,65 +1344,90 @@ private fun BottomControlPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(bottom = bottomInset, start = startInset, end = endInset)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (uiState.checkUnavailable) {
-                Button(onClick = onRetryCheck, modifier = Modifier.fillMaxWidth()) { Text("Повторить проверку") }
-                TextButton(onClick = onReturnFromCheck, modifier = Modifier.fillMaxWidth()) { Text("Вернуться к позиции") }
+                Button(
+                    onClick = onRetryCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Повторить проверку") }
+                TextButton(
+                    onClick = onReturnFromCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Вернуться к позиции") }
+            } else if (uiState.isPaused && !isFinished) {
+                Button(
+                    onClick = onResumeTraining,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Продолжить задачу",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             } else if (isFinished) {
-                // Пошаговый навигатор решения или управление свободным анализом со Stockfish
                 if (uiState.isFreeAnalysisMode) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedButton(
                             onClick = onUndoAnalysis,
                             enabled = uiState.canUndoAnalysisMove,
-                            modifier = Modifier.height(38.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Отменить ход", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Назад", fontSize = 12.sp)
+                            Text("Назад", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onPlayEngineBest,
                             enabled = uiState.analysisBestMoveUci != null && !uiState.isAnalyzingPosition,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Показать лучший ход движка", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = uiState.analysisBestMoveSan?.let { "Ход $it" } ?: "Ход движка",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
                             onClick = onToggleFreeAnalysis,
-                            modifier = Modifier.height(38.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Вернуться к решению", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("К линии", fontSize = 12.sp)
+                            Text("К линии", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 } else {
-                    Row(
+                    SolutionResultInlineCard(uiState = uiState)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (uiState.reviewSteps.size > 1) {
                             val canBack = uiState.reviewStepIndex > 0
@@ -1144,7 +1437,10 @@ private fun BottomControlPanel(
                                 ?.moveLabel
                                 .orEmpty()
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 IconButton(
                                     onClick = onReviewFirst,
                                     enabled = canBack,
@@ -1188,13 +1484,15 @@ private fun BottomControlPanel(
 
                         OutlinedButton(
                             onClick = onToggleFreeAnalysis,
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier
+                                .align(Alignment.CenterVertically)
+                                .heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.Analytics, contentDescription = "Анализ позиции", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Анализ", fontSize = 12.sp)
+                            Text("Анализ", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 }
@@ -1206,12 +1504,12 @@ private fun BottomControlPanel(
                     onClick = onNextExercise,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
                         text = if (isFinalSessionPuzzle) "Подвести итоги сессии" else "Следующая задача",
-                        fontSize = 16.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.width(8.dp))
@@ -1225,9 +1523,95 @@ private fun BottomControlPanel(
                     )
                 }
             } else {
+                uiState.saveWarningMessage?.takeIf { it.isNotBlank() }?.let { saveWarning ->
+                    Text(
+                        text = saveWarning,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 TrainingHelpControls(uiState, controlsEnabled, onHint, onShowBetterMove, onRevealSolution, onSkip)
             }
+        }
+    }
+}
 
+@Composable
+internal fun SolutionResultInlineCard(uiState: TrainingUiState) {
+    val explanation = uiState.postSolveExplanation?.takeIf { it.isNotBlank() }
+    val line = uiState.solutionSanLine?.takeIf { it.isNotBlank() }
+    val schedule = uiState.nextReviewNote?.takeIf { it.isNotBlank() }
+    val saveWarning = uiState.saveWarningMessage?.takeIf { it.isNotBlank() }
+    val motif = uiState.patternDisplayName?.takeIf { it.isNotBlank() }
+    if (explanation == null && line == null && schedule == null && saveWarning == null) return
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 132.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (saveWarning != null) {
+                Text(
+                    text = saveWarning,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (motif != null || schedule != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (motif != null) {
+                        Text(
+                            text = "Мотив: $motif",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (schedule != null) {
+                        Text(
+                            text = schedule,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (explanation != null) {
+                Text(
+                    text = explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            if (line != null) {
+                Text(
+                    text = "Решение: $line",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
 }
@@ -1243,16 +1627,55 @@ internal fun TrainingHelpControls(
     onSkip: () -> Unit
 ) {
     var open by remember(enabled, state.mode, state.currentStepNumber) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { open = true }, enabled = enabled,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.HelpOutline, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Помощь")
-        }
-        OutlinedButton(onClick = onSkip, enabled = enabled,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text(if (state.mode is TrainingMode.Daily) "К другим задачам" else "Пропустить")
+    val skipLabel = if (state.mode is TrainingMode.Daily) "К другим задачам" else "Пропустить"
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackControls = maxWidth < (220 * LocalDensity.current.fontScale).dp
+        if (stackControls) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { open = true },
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Помощь")
+                }
+                OutlinedButton(
+                    onClick = onSkip,
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(skipLabel, textAlign = TextAlign.Center)
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { open = true },
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Помощь", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onSkip,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = skipLabel,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
     if (!open || !enabled) return
@@ -1261,53 +1684,58 @@ internal fun TrainingHelpControls(
     val offerPiece = !better && state.hintLevel == HintLevel.NONE
     val moveShown = state.betterMoveShown || state.hintLevel == HintLevel.FULL_SOLUTION
     val replay = state.isDailyAlreadySolved
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        AnimatedVisibility(
-            visible = open,
-            enter = fadeIn(initialAlpha = 0f, animationSpec = tween(250)),
-            exit = fadeOut(targetAlpha = 0f, animationSpec = tween(250))
+    Dialog(onDismissRequest = { open = false }) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
         ) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "Помощь в задаче",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Помощь в задаче",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                    if (!moveShown) HelpOption(
+                        title = if (offerPiece) "Подсказать фигуру" else "Показать ход",
+                        consequence = when {
+                            replay -> "Повтор без изменения рейтинга"
+                            !offerPiece || state.moveRevealedInExercise -> "Без прибавки к рейтингу"
+                            else -> "Прибавка за решение будет меньше"
+                        },
+                        onClick = { open = false; if (better) onBetterMove() else onHint() }
                     )
-                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!moveShown) HelpOption(
-                            title = if (offerPiece) "Подсказать фигуру" else "Показать ход",
-                            consequence = when {
-                                replay -> "Повтор без изменения рейтинга"
-                                !offerPiece || state.moveRevealedInExercise -> "Без прибавки к рейтингу"
-                                else -> "Прибавка за решение будет меньше"
-                            },
-                            onClick = { open = false; if (better) onBetterMove() else onHint() }
-                        )
-                        HelpOption(if (state.currentStepNumber > 1) "Показать оставшуюся линию" else "Показать всю линию",
-                            if (replay) "Просмотр без изменения рейтинга" else "Без прибавки. Не считается решённой самостоятельно.",
-                            onClick = { open = false; onReveal() })
-                    }
-                    Button(
-                        onClick = { open = false },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("К доске")
-                    }
+                    HelpOption(
+                        if (state.currentStepNumber > 1) "Показать оставшуюся линию" else "Показать всю линию",
+                        if (replay) "Просмотр без изменения рейтинга" else "Без прибавки. Не считается решённой самостоятельно.",
+                        onClick = { open = false; onReveal() }
+                    )
+                }
+                Button(
+                    onClick = { open = false },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("К доске")
                 }
             }
         }

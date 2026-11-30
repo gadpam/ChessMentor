@@ -1,12 +1,14 @@
 package com.example.chessmentor.presentation.ui.components.screen
 
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalette
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +22,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,6 +47,8 @@ import com.example.chessmentor.domain.entity.Mistake
 import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.pgn.PgnParser
+import com.example.chessmentor.domain.repository.ExerciseRepository
+import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.domain.usecase.AnalyzeGameUseCase
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.example.chessmentor.presentation.ui.components.*
@@ -53,6 +60,7 @@ import com.example.chessmentor.presentation.viewmodel.RetryMistakeUiState
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
+import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import java.util.Locale
 import kotlin.math.abs
@@ -68,8 +76,10 @@ fun GameViewScreen(
     boardViewModel: BoardViewModel = viewModel(),
     chessEngine: ChessEngine? = null,
     onOpenSummary: (() -> Unit)? = null,
-    onPracticeMistake: ((gameId: Long, moveNumber: Int) -> Unit)? = null,
-    onNavigateBack: (() -> Unit)? = null
+    onPracticeMistake: ((gameId: Long, moveNumber: Int?) -> Unit)? = null,
+    onPracticeSimilarSkill: ((TrainingMode.SkillTransfer) -> Unit)? = null,
+    onNavigateBack: (() -> Unit)? = null,
+    exerciseRepository: ExerciseRepository? = null
 ) {
     val game by gameViewModel.selectedGame
 
@@ -95,7 +105,9 @@ fun GameViewScreen(
             chessEngine = chessEngine,
             onOpenSummary = onOpenSummary,
             onPracticeMistake = onPracticeMistake,
-            onNavigateBack = onNavigateBack
+            onPracticeSimilarSkill = onPracticeSimilarSkill,
+            onNavigateBack = onNavigateBack,
+            exerciseRepository = exerciseRepository
         )
     }
 }
@@ -109,8 +121,10 @@ private fun GameViewScreenContent(
     user: User?,
     chessEngine: ChessEngine?,
     onOpenSummary: (() -> Unit)?,
-    onPracticeMistake: ((gameId: Long, moveNumber: Int) -> Unit)?,
-    onNavigateBack: (() -> Unit)?
+    onPracticeMistake: ((gameId: Long, moveNumber: Int?) -> Unit)?,
+    onPracticeSimilarSkill: ((TrainingMode.SkillTransfer) -> Unit)?,
+    onNavigateBack: (() -> Unit)?,
+    exerciseRepository: ExerciseRepository?
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -172,6 +186,13 @@ private fun GameViewScreenContent(
     val variationSteps = boardViewModel.variationSteps.toList()
     val isInVariation = variationSteps.isNotEmpty()
 
+    BackHandler(enabled = retryState != null || isInVariation) {
+        when {
+            retryState != null -> boardViewModel.exitRetryMode(advanceToNext = false)
+            isInVariation -> boardViewModel.exitVariation()
+        }
+    }
+
     var selectedSquare by remember { mutableStateOf<Square?>(null) }
     var pendingPromotion by remember { mutableStateOf<Pair<Square, Square>?>(null) }
     val shakeOffset = remember { Animatable(0f) }
@@ -185,12 +206,23 @@ private fun GameViewScreenContent(
     val currentEvaluation = boardViewModel.getCurrentEvaluation()
     val currentMistake = boardViewModel.getCurrentMistake()
     val currentAnalyzedMove = boardViewModel.getCurrentAnalyzedMove()
-    val canRetry = boardViewModel.canRetryCurrentMove()
+    val totalMoves = boardViewModel.getTotalMoves()
+    val canRetry = remember(
+        game.id,
+        game.pgnData,
+        currentMoveIndex,
+        totalMoves,
+        analyzedMoves.size,
+        mistakes.size,
+        isInVariation,
+        retryState != null
+    ) {
+        boardViewModel.canRetryCurrentMove()
+    }
     var answerRevealed by remember(game.id, game.pgnData, currentMoveIndex, retryState != null) { mutableStateOf(false) }
     val concealAnswer = canRetry && !answerRevealed
     val revealAnswer: (() -> Unit)? = if (concealAnswer) ({ answerRevealed = true }) else null
     val displayedMoves = boardViewModel.sanMoves.toList()
-    val totalMoves = boardViewModel.getTotalMoves()
     val hasRealEvaluations = boardViewModel.hasRealEvaluations() || engineLine?.evalWhiteCp != null
     val currentMoveClock = boardViewModel.getCurrentMoveClock()
     val fenBeforeCurrent = remember(currentMoveIndex, totalMoves) {
@@ -228,6 +260,7 @@ private fun GameViewScreenContent(
     // 2) при показе линии Stockfish — синяя стрелка хода движка;
     // 3) на ходе с ошибкой — коралловая стрелка сыгранного хода + зелёная стрелка лучшего хода.
     val arrowsList = remember(
+        board.fen,
         currentMoveIndex,
         currentAnalyzedMove,
         currentMistake,
@@ -248,19 +281,25 @@ private fun GameViewScreenContent(
             return@remember listOfNotNull(arrow)
         }
 
+        if (concealAnswer) return@remember emptyList()
+
         val liveLine = engineLine
         if (liveLine != null && !liveLine.bestMoveUci.isNullOrBlank()) {
-            val arrow = parseMoveToArrow(
-                moveNotation = liveLine.bestMoveUci,
-                fenBefore = liveLine.analyzedFen,
-                color = Color(0xCC1E88E5)
-            )
-            if (arrow != null) {
-                return@remember listOf(arrow)
+            val boardKey = board.fen.split(' ').take(4).joinToString(" ")
+            val lineKey = liveLine.analyzedFen.split(' ').take(4).joinToString(" ")
+            if (boardKey == lineKey) {
+                val arrow = parseMoveToArrow(
+                    moveNotation = liveLine.bestMoveUci,
+                    fenBefore = liveLine.analyzedFen,
+                    color = Color(0xCC1E88E5)
+                )
+                if (arrow != null) {
+                    return@remember listOf(arrow)
+                }
             }
         }
 
-        if (isInVariation || concealAnswer) return@remember emptyList()
+        if (isInVariation) return@remember emptyList()
 
         val bestRaw = currentAnalyzedMove?.bestMove?.takeIf {
             currentAnalyzedMove.isMistake() && it.isNotBlank() && it != currentAnalyzedMove.san
@@ -361,21 +400,257 @@ private fun GameViewScreenContent(
         boardViewModel.getOpeningLabelAtCurrentMove() ?: if (currentMoveIndex < 0) cardInfo.openingLabel else null
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+    val topInset = paddingValues.calculateTopPadding()
+    val bottomInset = paddingValues.calculateBottomPadding()
+    val startInset = paddingValues.calculateStartPadding(layoutDirection)
+    val endInset = paddingValues.calculateEndPadding(layoutDirection)
+
+    val handleBoardSquareClick: ((Square) -> Unit)? = if (canMoveOnBoard) {
+        { clicked ->
+            val from = selectedSquare
+            val piece = board.getPiece(clicked)
+            when {
+                from == null -> {
+                    if (piece != Piece.NONE && piece.pieceSide == board.sideToMove) {
+                        selectedSquare = clicked
+                    }
+                }
+                clicked == from -> selectedSquare = null
+                clicked in legalMoveSquares || clicked in legalCaptureSquares -> {
+                    if (ChessMoveUtils.isPawnPromotion(board, from, clicked)) {
+                        pendingPromotion = from to clicked
+                    } else {
+                        selectedSquare = null
+                        handleUserBoardMove(from, clicked, promotion = null)
+                    }
+                }
+                piece != Piece.NONE && piece.pieceSide == board.sideToMove -> {
+                    selectedSquare = clicked
+                }
+                else -> selectedSquare = null
+            }
+        }
+    } else {
+        null
+    }
+
+    val coachingContent: @Composable () -> Unit = {
+        val activeRetry = retryState
+        val gameId = game.id
+        when {
+            activeRetry != null -> {
+                RetryMistakePanel(
+                    state = activeRetry,
+                    onHint = { boardViewModel.requestRetryHint() },
+                    onShowLine = if (chessEngine != null && activeRetry.isSolved) {
+                        {
+                            val idx = activeRetry.targetMoveIndex
+                            val wasPlayerMistake = activeRetry.isPlayerMistake
+                            boardViewModel.exitRetryMode(advanceToNext = false)
+                            boardViewModel.goToMove(idx)
+                            if (wasPlayerMistake) {
+                                boardViewModel.analyzeBestAlternativeForCurrentMove(
+                                    chessEngine,
+                                    isEngineBusy = isBackgroundAnalyzing
+                                )
+                            } else {
+                                boardViewModel.analyzeCurrentPosition(
+                                    chessEngine,
+                                    isEngineBusy = isBackgroundAnalyzing
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onPracticeInTrainer = if (
+                        (activeRetry.isPlayerMistake || activeRetry.savedExerciseId != null) &&
+                        gameId != null &&
+                        onPracticeMistake != null
+                    ) {
+                        {
+                            onPracticeMistake(
+                                gameId,
+                                if (activeRetry.isPlayerMistake) activeRetry.moveNumber else null
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onContinueGame = {
+                        boardViewModel.exitRetryMode(advanceToNext = true)
+                        playFeedbackSoundForCurrentPosition()
+                    },
+                    onCancel = {
+                        boardViewModel.exitRetryMode(advanceToNext = false)
+                    },
+                    onSaveToRepetition = if (activeRetry.isSolved && user?.id != null && exerciseRepository != null) {
+                        { boardViewModel.saveSolvedRetryToRepetition(user.id, exerciseRepository) }
+                    } else {
+                        null
+                    },
+                    onVerifyOnAnotherPosition = if (activeRetry.isSolved && onPracticeSimilarSkill != null) {
+                        {
+                            val profile = activeRetry.skillProfile
+                                ?: GameReviewHelper.resolveRetrySkillProfile(
+                                    mistake = null,
+                                    analyzedMove = null,
+                                    moveNumber = activeRetry.moveNumber,
+                                    isPlayerMistake = activeRetry.isPlayerMistake
+                                )
+                            onPracticeSimilarSkill(
+                                TrainingMode.SkillTransfer(
+                                    pattern = profile.pattern,
+                                    theme = profile.theme,
+                                    isDefensive = profile.isDefensive,
+                                    excludeSourceGameId = gameId,
+                                    excludeExerciseId = activeRetry.savedExerciseId
+                                )
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            isInVariation -> {
+                VariationSandboxPanel(
+                    steps = variationSteps,
+                    onStepBack = {
+                        boardViewModel.stepBackVariation()
+                        playFeedbackSoundForCurrentPosition()
+                    },
+                    onExitVariation = {
+                        boardViewModel.exitVariation()
+                    },
+                    onAnalyzeWithEngine = if (chessEngine != null && engineLine == null) {
+                        { boardViewModel.toggleLiveEngine(chessEngine, isBackgroundAnalyzing) }
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            currentMistake != null -> {
+                val isPlayerMistake = currentMistake.color == game.playerColor
+                CompactMistakeCard(
+                    mistake = currentMistake,
+                    moveQuality = currentAnalyzedMove?.quality,
+                    fenBefore = fenBeforeCurrent,
+                    clockSeconds = currentMoveClock,
+                    onRevealAnswer = revealAnswer,
+                    onRetryMove = if (canRetry) {
+                        { boardViewModel.startRetryCurrentMove(answerWasRevealed = answerRevealed) }
+                    } else {
+                        null
+                    },
+                    onShowEngineLine = if (chessEngine != null) {
+                        {
+                            boardViewModel.analyzeBestAlternativeForCurrentMove(
+                                chessEngine,
+                                isEngineBusy = isBackgroundAnalyzing
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onPracticeInTrainer = if (isPlayerMistake && gameId != null && onPracticeMistake != null) {
+                        { onPracticeMistake(gameId, currentMistake.moveNumber) }
+                    } else {
+                        null
+                    },
+                    isPlayerMove = isPlayerMistake
+                )
+            }
+
+            currentAnalyzedMove != null -> {
+                val isPlayerMove = currentAnalyzedMove.color == game.playerColor
+                AnalyzedMoveInfoCard(
+                    analyzedMove = currentAnalyzedMove,
+                    isPlayerMove = isPlayerMove,
+                    fenBefore = fenBeforeCurrent,
+                    clockSeconds = currentMoveClock,
+                    onRevealAnswer = revealAnswer,
+                    onRetryMove = if (canRetry) {
+                        { boardViewModel.startRetryCurrentMove(answerWasRevealed = answerRevealed) }
+                    } else {
+                        null
+                    },
+                    onShowEngineLine = if (chessEngine != null && currentAnalyzedMove.isMistake()) {
+                        {
+                            boardViewModel.analyzeBestAlternativeForCurrentMove(
+                                chessEngine,
+                                isEngineBusy = isBackgroundAnalyzing
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onPracticeInTrainer = if (
+                        isPlayerMove &&
+                        currentAnalyzedMove.isMistake() &&
+                        gameId != null &&
+                        onPracticeMistake != null
+                    ) {
+                        { onPracticeMistake(gameId, currentAnalyzedMove.moveNumber) }
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            else -> {
+                CompactPositionCard(
+                    evaluation = currentEvaluation,
+                    playerColor = game.playerColor,
+                    openingLabel = openingAtMove,
+                    subtitle = if (!game.isAnalyzed()) {
+                        "Сделайте ход на доске для анализа варианта или запустите разбор Stockfish"
+                    } else {
+                        "Нажмите на фигуру, чтобы разыграть свой вариант"
+                    },
+                    onAnalyzePosition = when {
+                        !game.isAnalyzed() && gameId != null -> {
+                            { gameViewModel.analyzeGameWithProgress(gameId, forceReanalyze = true) }
+                        }
+                        chessEngine != null && engineLine == null -> {
+                            { boardViewModel.toggleLiveEngine(chessEngine, isBackgroundAnalyzing) }
+                        }
+                        else -> null
+                    }
+                )
+            }
+        }
+
+        val activeEngineLine = engineLine
+        if (activeEngineLine != null && activeRetry == null && !concealAnswer) {
+            EngineLineCard(
+                state = activeEngineLine,
+                onPlayBestMove = if (chessEngine != null && activeEngineLine.pvSteps.isNotEmpty()) {
+                    {
+                        if (boardViewModel.playEngineBestStep(chessEngine, isBackgroundAnalyzing)) {
+                            playFeedbackSoundForCurrentPosition()
+                        }
+                    }
+                } else {
+                    null
+                },
+                onClose = { boardViewModel.dismissEngineLine() }
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(paddingValues)
             .background(MaterialTheme.colorScheme.background)
-
     ) {
-        // 1. Верхняя полоска игрока + часы + кнопки (переворот, Stockfish, Сводка)
-        ReviewPlayerToolbar(
-            color = topColor,
-            nameLabel = topLabel,
-            materialAdvantage = topMaterialAdv,
-            clockSeconds = topClock,
+        ReviewTopHeaderBar(
             isLiveEngineEnabled = isLiveEngine,
-            showEngineToggle = chessEngine != null,
+            showEngineToggle = chessEngine != null && !concealAnswer && retryState == null,
+            onNavigateBack = onNavigateBack,
             onFlipBoard = { boardViewModel.toggleFlipBoard() },
             onToggleEngine = {
                 chessEngine?.let {
@@ -383,252 +658,243 @@ private fun GameViewScreenContent(
                 }
             },
             onOpenSummary = onOpenSummary,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-        )
-
-        // 2. Шкала оценки
-        EvaluationBar(
-            evaluation = currentEvaluation,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp)
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(top = topInset, start = startInset, end = endInset)
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-        // 3. Интерактивная шахматная доска (с бейджем качества хода и двойными стрелками)
-        GameBoardWithBadgeAndArrow(
-            board = board,
-            currentMistake = currentMistake,
-            currentAnalyzedMove = currentAnalyzedMove,
-            showQualityBadge = retryState == null && !isInVariation,
-            highlightedSquares = highlightedSquares,
-            selectedSquare = selectedSquare,
-            legalMoveSquares = legalMoveSquares,
-            legalCaptureSquares = legalCaptureSquares,
-            lastMove = lastMove,
-            arrows = arrowsList,
-            isFlipped = isFlipped,
-            theme = selectedTheme,
-            onSquareClick = if (canMoveOnBoard) { clicked ->
-                val from = selectedSquare
-                val piece = board.getPiece(clicked)
-                when {
-                    from == null -> {
-                        if (piece != Piece.NONE && piece.pieceSide == board.sideToMove) {
-                            selectedSquare = clicked
-                        }
-                    }
-                    clicked == from -> selectedSquare = null
-                    clicked in legalMoveSquares || clicked in legalCaptureSquares -> {
-                        if (ChessMoveUtils.isPawnPromotion(board, from, clicked)) {
-                            pendingPromotion = from to clicked
-                        } else {
-                            selectedSquare = null
-                            handleUserBoardMove(from, clicked, promotion = null)
-                        }
-                    }
-                    piece != Piece.NONE && piece.pieceSide == board.sideToMove -> {
-                        selectedSquare = clicked
-                    }
-                    else -> selectedSquare = null
-                }
-            } else {
-                null
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .aspectRatio(1f)
-                .graphicsLayer { translationX = shakeOffset.value }
-        )
-
-        // 4. Нижняя полоска игрока + часы + индикатор режима (Ветка / Исправление)
-        ReviewBottomPlayerStrip(
-            color = bottomColor,
-            nameLabel = bottomLabel,
-            materialAdvantage = bottomMaterialAdv,
-            clockSeconds = bottomClock,
-            isRetryMode = retryState != null,
-            variationDepth = variationSteps.size,
-            hasRealEvaluations = hasRealEvaluations,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
-        )
-
-        // 5. Адаптивная тренерская панель (прокручиваемая, никогда не обрезает комментарии)
-        val panelScroll = rememberScrollState()
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .verticalScroll(panelScroll)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(start = startInset, end = endInset)
         ) {
-            val activeRetry = retryState
-            val gameId = game.id
+            val isCompactLandscape = maxWidth > maxHeight && maxHeight < 460.dp
+            val isVeryShortPortrait = !isCompactLandscape && maxHeight < 360.dp
+            val panelScroll = rememberScrollState()
+
             when {
-                activeRetry != null -> {
-                    RetryMistakePanel(
-                        state = activeRetry,
-                        onHint = { boardViewModel.requestRetryHint() },
-                        onShowLine = if (chessEngine != null && activeRetry.isSolved) {
-                            {
-                                val idx = activeRetry.targetMoveIndex
-                                boardViewModel.exitRetryMode(advanceToNext = false)
-                                boardViewModel.goToMove(idx)
-                                boardViewModel.analyzeBestAlternativeForCurrentMove(
-                                    chessEngine,
-                                    isEngineBusy = isBackgroundAnalyzing
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onPracticeInTrainer = if (activeRetry.isPlayerMistake && gameId != null && onPracticeMistake != null) {
-                            { onPracticeMistake(gameId, activeRetry.moveNumber) }
-                        } else {
-                            null
-                        },
-                        onContinueGame = {
-                            boardViewModel.exitRetryMode(advanceToNext = true)
-                            playFeedbackSoundForCurrentPosition()
-                        },
-                        onCancel = {
-                            boardViewModel.exitRetryMode(advanceToNext = false)
-                        }
-                    )
-                }
-
-                isInVariation -> {
-                    VariationSandboxPanel(
-                        steps = variationSteps,
-                        onStepBack = {
-                            boardViewModel.stepBackVariation()
-                            playFeedbackSoundForCurrentPosition()
-                        },
-                        onExitVariation = {
-                            boardViewModel.exitVariation()
-                        },
-                        onAnalyzeWithEngine = if (chessEngine != null && engineLine == null) {
-                            { boardViewModel.toggleLiveEngine(chessEngine, isBackgroundAnalyzing) }
-                        } else {
-                            null
-                        }
-                    )
-                }
-
-                currentMistake != null -> {
-                    val isPlayerMistake = currentMistake.color == game.playerColor
-                    CompactMistakeCard(
-                        mistake = currentMistake,
-                        moveQuality = currentAnalyzedMove?.quality,
-                        fenBefore = fenBeforeCurrent,
-                        clockSeconds = currentMoveClock,
-                        onRevealAnswer = revealAnswer,
-                        onRetryMove = if (canRetry) {
-                            { boardViewModel.startRetryCurrentMove() }
-                        } else {
-                            null
-                        },
-                        onShowEngineLine = if (chessEngine != null) {
-                            {
-                                boardViewModel.analyzeBestAlternativeForCurrentMove(
-                                    chessEngine,
-                                    isEngineBusy = isBackgroundAnalyzing
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onPracticeInTrainer = if (isPlayerMistake && gameId != null && onPracticeMistake != null) {
-                            { onPracticeMistake(gameId, currentMistake.moveNumber) }
-                        } else {
-                            null
-                        }
-                    )
-                }
-
-                currentAnalyzedMove != null -> {
-                    val isPlayerMove = currentAnalyzedMove.color == game.playerColor
-                    AnalyzedMoveInfoCard(
-                        analyzedMove = currentAnalyzedMove,
-                        isPlayerMove = isPlayerMove,
-                        fenBefore = fenBeforeCurrent,
-                        clockSeconds = currentMoveClock,
-                        onRevealAnswer = revealAnswer,
-                        onRetryMove = if (canRetry) {
-                            { boardViewModel.startRetryCurrentMove() }
-                        } else {
-                            null
-                        },
-                        onShowEngineLine = if (chessEngine != null && currentAnalyzedMove.isMistake()) {
-                            {
-                                boardViewModel.analyzeBestAlternativeForCurrentMove(
-                                    chessEngine,
-                                    isEngineBusy = isBackgroundAnalyzing
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onPracticeInTrainer = if (
-                            isPlayerMove &&
-                            currentAnalyzedMove.isMistake() &&
-                            gameId != null &&
-                            onPracticeMistake != null
+                isCompactLandscape -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         ) {
-                            { onPracticeMistake(gameId, currentAnalyzedMove.moveNumber) }
-                        } else {
-                            null
+                            PlayerInfoBadge(
+                                color = topColor,
+                                nameLabel = topLabel,
+                                materialAdvantage = topMaterialAdv,
+                                clockSeconds = topClock,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                            )
+                            EvaluationBar(
+                                evaluation = currentEvaluation,
+                                flipped = isFlipped,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GameBoardWithBadgeAndArrow(
+                                    board = board,
+                                    currentMistake = currentMistake,
+                                    currentAnalyzedMove = currentAnalyzedMove,
+                                    showQualityBadge = retryState == null && !isInVariation,
+                                    highlightedSquares = highlightedSquares,
+                                    selectedSquare = selectedSquare,
+                                    legalMoveSquares = legalMoveSquares,
+                                    legalCaptureSquares = legalCaptureSquares,
+                                    lastMove = lastMove,
+                                    arrows = arrowsList,
+                                    isFlipped = isFlipped,
+                                    theme = selectedTheme,
+                                    onSquareClick = handleBoardSquareClick,
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .graphicsLayer { translationX = shakeOffset.value }
+                                )
+                            }
+                            ReviewBottomPlayerStrip(
+                                color = bottomColor,
+                                nameLabel = bottomLabel,
+                                materialAdvantage = bottomMaterialAdv,
+                                clockSeconds = bottomClock,
+                                isRetryMode = retryState != null,
+                                variationDepth = variationSteps.size,
+                                hasRealEvaluations = hasRealEvaluations,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
                         }
-                    )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(panelScroll)
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            coachingContent()
+                        }
+                    }
+                }
+
+                isVeryShortPortrait -> {
+                    val scrollBoardSide = (maxWidth - 24.dp).coerceIn(160.dp, 260.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(panelScroll)
+                    ) {
+                        PlayerInfoBadge(
+                            color = topColor,
+                            nameLabel = topLabel,
+                            materialAdvantage = topMaterialAdv,
+                            clockSeconds = topClock,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                        EvaluationBar(
+                            evaluation = currentEvaluation,
+                            flipped = isFlipped,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GameBoardWithBadgeAndArrow(
+                                board = board,
+                                currentMistake = currentMistake,
+                                currentAnalyzedMove = currentAnalyzedMove,
+                                showQualityBadge = retryState == null && !isInVariation,
+                                highlightedSquares = highlightedSquares,
+                                selectedSquare = selectedSquare,
+                                legalMoveSquares = legalMoveSquares,
+                                legalCaptureSquares = legalCaptureSquares,
+                                lastMove = lastMove,
+                                arrows = arrowsList,
+                                isFlipped = isFlipped,
+                                theme = selectedTheme,
+                                onSquareClick = handleBoardSquareClick,
+                                modifier = Modifier
+                                    .size(scrollBoardSide)
+                                    .graphicsLayer { translationX = shakeOffset.value }
+                            )
+                        }
+                        ReviewBottomPlayerStrip(
+                            color = bottomColor,
+                            nameLabel = bottomLabel,
+                            materialAdvantage = bottomMaterialAdv,
+                            clockSeconds = bottomClock,
+                            isRetryMode = retryState != null,
+                            variationDepth = variationSteps.size,
+                            hasRealEvaluations = hasRealEvaluations,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            coachingContent()
+                        }
+                    }
                 }
 
                 else -> {
-                    CompactPositionCard(
-                        evaluation = currentEvaluation,
-                        playerColor = game.playerColor,
-                        openingLabel = openingAtMove,
-                        subtitle = if (!game.isAnalyzed()) {
-                            "Сделайте ход на доске для анализа варианта или запустите разбор Stockfish"
-                        } else {
-                            "Нажмите на фигуру, чтобы разыграть свой вариант"
-                        },
-                        onAnalyzePosition = when {
-                            !game.isAnalyzed() && gameId != null -> {
-                                { gameViewModel.analyzeGameWithProgress(gameId, forceReanalyze = true) }
-                            }
-                            chessEngine != null && engineLine == null -> {
-                                { boardViewModel.toggleLiveEngine(chessEngine, isBackgroundAnalyzing) }
-                            }
-                            else -> null
-                        }
+                    val boardSide = minOf(
+                        (maxWidth - 24.dp).coerceAtLeast(160.dp),
+                        (maxHeight * 0.48f).coerceAtLeast(160.dp)
                     )
-                }
-            }
-
-            // Полоска живой линии Stockfish с кнопкой пошагового разыгрывания на доске
-            val activeEngineLine = engineLine
-            if (activeEngineLine != null && activeRetry == null) {
-                EngineLineCard(
-                    state = activeEngineLine,
-                    onPlayBestMove = if (chessEngine != null && activeEngineLine.pvSteps.isNotEmpty()) {
-                        {
-                            if (boardViewModel.playEngineBestStep(chessEngine, isBackgroundAnalyzing)) {
-                                playFeedbackSoundForCurrentPosition()
-                            }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        PlayerInfoBadge(
+                            color = topColor,
+                            nameLabel = topLabel,
+                            materialAdvantage = topMaterialAdv,
+                            clockSeconds = topClock,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 3.dp)
+                        )
+                        EvaluationBar(
+                            evaluation = currentEvaluation,
+                            flipped = isFlipped,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GameBoardWithBadgeAndArrow(
+                                board = board,
+                                currentMistake = currentMistake,
+                                currentAnalyzedMove = currentAnalyzedMove,
+                                showQualityBadge = retryState == null && !isInVariation,
+                                highlightedSquares = highlightedSquares,
+                                selectedSquare = selectedSquare,
+                                legalMoveSquares = legalMoveSquares,
+                                legalCaptureSquares = legalCaptureSquares,
+                                lastMove = lastMove,
+                                arrows = arrowsList,
+                                isFlipped = isFlipped,
+                                theme = selectedTheme,
+                                onSquareClick = handleBoardSquareClick,
+                                modifier = Modifier
+                                    .size(boardSide)
+                                    .graphicsLayer { translationX = shakeOffset.value }
+                            )
                         }
-                    } else {
-                        null
-                    },
-                    onClose = { boardViewModel.dismissEngineLine() }
-                )
+                        ReviewBottomPlayerStrip(
+                            color = bottomColor,
+                            nameLabel = bottomLabel,
+                            materialAdvantage = bottomMaterialAdv,
+                            clockSeconds = bottomClock,
+                            isRetryMode = retryState != null,
+                            variationDepth = variationSteps.size,
+                            hasRealEvaluations = hasRealEvaluations,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(panelScroll)
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            coachingContent()
+                        }
+                    }
+                }
             }
         }
 
-        // 6. Горизонтальная лента ходов с цветовой индикацией качества
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = startInset, end = endInset)
         ) {
             HorizontalMoveList(
                 moves = displayedMoves,
@@ -640,20 +906,19 @@ private fun GameViewScreenContent(
                 onMoveClick = { index ->
                     boardViewModel.goToMove(index)
                     playFeedbackSoundForCurrentPosition()
-                },
-                modifier = Modifier
-                    .padding(vertical = 3.dp)
-                    .height(34.dp)
+                }
             )
         }
 
-        // 7. Навигация: Начало · Пред. ключевой момент · Назад · Счётчик · Вперёд · След. момент · Конец
         ReviewNavigationBar(
             currentMoveIndex = currentMoveIndex,
             totalMoves = totalMoves,
             isInOverlay = isInVariation || retryState != null,
             hasPreviousKeyMoment = hasPrevMoment,
             hasNextKeyMoment = hasNextMoment,
+            bottomInset = bottomInset,
+            startInset = startInset,
+            endInset = endInset,
             onGoToStart = { boardViewModel.goToStart() },
             onPreviousKeyMoment = {
                 if (boardViewModel.goToPreviousKeyMoment()) {
@@ -682,34 +947,15 @@ private fun GameViewScreenContent(
 
     // Выбор фигуры при превращении пешки (в режиме «Исправить» и в аналитической ветке)
     pendingPromotion?.let { (from, to) ->
-        Box(Modifier.fillMaxWidth()) {
-            DropdownMenu(
-                expanded = true,
-                onDismissRequest = { pendingPromotion = null }
-            ) {
-                listOf(
-                    PieceType.QUEEN to "♕ Ферзь",
-                    PieceType.ROOK to "♖ Ладья",
-                    PieceType.BISHOP to "♗ Слон",
-                    PieceType.KNIGHT to "♘ Конь"
-                ).forEach { (type, label) ->
-                    DropdownMenuItem(
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        text = { Text(label, fontWeight = FontWeight.SemiBold) },
-                        onClick = {
-                            pendingPromotion = null
-                            selectedSquare = null
-                            handleUserBoardMove(from, to, promotion = type)
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    text = { Text("Отмена") },
-                    onClick = { pendingPromotion = null }
-                )
-            }
-        }
+        com.example.chessmentor.presentation.ui.components.PawnPromotionDialog(
+            side = board.sideToMove,
+            onSelect = { type ->
+                pendingPromotion = null
+                selectedSquare = null
+                handleUserBoardMove(from, to, promotion = type)
+            },
+            onDismiss = { pendingPromotion = null }
+        )
     }
 
     AnalysisProgressDialog(
@@ -720,75 +966,83 @@ private fun GameViewScreenContent(
 }
 
 @Composable
-private fun ReviewPlayerToolbar(
-    color: ChessColor,
-    nameLabel: String,
-    materialAdvantage: Int,
-    clockSeconds: Int?,
+internal fun ReviewTopHeaderBar(
     isLiveEngineEnabled: Boolean,
     showEngineToggle: Boolean,
+    onNavigateBack: (() -> Unit)?,
     onFlipBoard: () -> Unit,
     onToggleEngine: () -> Unit,
     onOpenSummary: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        PlayerInfoBadge(
-            color = color,
-            nameLabel = nameLabel,
-            materialAdvantage = materialAdvantage,
-            clockSeconds = clockSeconds,
-            modifier = Modifier.weight(1f)
-        )
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+        if (onNavigateBack != null) {
             IconButton(
-                onClick = onFlipBoard,
+                onClick = onNavigateBack,
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.SwapVert,
-                    contentDescription = "Перевернуть доску",
-                    modifier = Modifier.size(19.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
-            if (showEngineToggle) {
-                IconButton(
-                    onClick = onToggleEngine,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Psychology,
-                        contentDescription = "Анализ Stockfish",
-                        modifier = Modifier.size(19.dp),
-                        tint = if (isLiveEngineEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
+        } else {
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = "Разбор партии",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = onFlipBoard,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.SwapVert,
+                contentDescription = "Перевернуть доску",
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (showEngineToggle) {
+            IconButton(
+                onClick = onToggleEngine,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Psychology,
+                    contentDescription = "Анализ Stockfish",
+                    modifier = Modifier.size(20.dp),
+                    tint = if (isLiveEngineEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
             }
-            if (onOpenSummary != null) {
-                IconButton(
-                    onClick = onOpenSummary,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Insights,
-                        contentDescription = "К сводке анализа",
-                        modifier = Modifier.size(19.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+        }
+        if (onOpenSummary != null) {
+            IconButton(
+                onClick = onOpenSummary,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Insights,
+                    contentDescription = "К сводке анализа",
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }
@@ -855,14 +1109,10 @@ private fun PlayerInfoBadge(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(12.dp)
-                .background(
-                    if (color == ChessColor.WHITE) Color.White else Color(0xFF1E1E1E),
-                    RoundedCornerShape(3.dp)
-                )
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(3.dp))
+        ChessSideBadge(
+            color = color,
+            size = 18.dp,
+            semanticsDescription = if (color == ChessColor.WHITE) "Белые" else "Чёрные"
         )
         Text(
             text = nameLabel,
@@ -958,11 +1208,12 @@ private fun GameBoardWithBadgeAndArrow(
                 MoveQuality.MISSED_WIN
             )
             if (showForQuality || currentMistake != null) {
-                val badgeOffset = calculateBadgeOffset(lastMove.second, isFlipped, boardSize)
+                val badgeSize = (boardSize / 8 * 0.45f).coerceIn(18.dp, 26.dp)
+                val badgeOffset = calculateBadgeOffset(lastMove.second, isFlipped, boardSize, badgeSize)
                 MoveQualityBadge(
                     mistakeType = currentMistake?.mistakeType,
                     moveQuality = quality,
-                    size = 26.dp,
+                    size = badgeSize,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .offset(x = badgeOffset.first, y = badgeOffset.second)
@@ -972,12 +1223,16 @@ private fun GameBoardWithBadgeAndArrow(
     }
 }
 
-private fun calculateBadgeOffset(square: Square, isFlipped: Boolean, boardSize: Dp): Pair<Dp, Dp> {
+private fun calculateBadgeOffset(
+    square: Square,
+    isFlipped: Boolean,
+    boardSize: Dp,
+    badgeSize: Dp = 26.dp
+): Pair<Dp, Dp> {
     val file = square.file.ordinal
     val rank = square.rank.ordinal
     val (dFile, dRank) = if (isFlipped) Pair(7 - file, rank) else Pair(file, 7 - rank)
     val sqSize = boardSize / 8
-    val badgeSize = 26.dp
     return Pair(sqSize * dFile + sqSize - badgeSize - 2.dp, sqSize * dRank + 2.dp)
 }
 
@@ -988,7 +1243,9 @@ internal fun RetryMistakePanel(
     onShowLine: (() -> Unit)?,
     onPracticeInTrainer: (() -> Unit)?,
     onContinueGame: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onSaveToRepetition: (() -> Unit)? = null,
+    onVerifyOnAnotherPosition: (() -> Unit)? = null
 ) {
     val containerColor = if (state.isSolved) {
         LocalChessPalette.current.positive.copy(alpha = 0.14f)
@@ -1017,17 +1274,22 @@ internal fun RetryMistakePanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (state.isSolved) {
-                        "Ошибка на ${state.moveNumber}-м ходу исправлена!"
-                    } else {
-                        "Исправьте ход ${state.moveNumber}"
+                    text = when {
+                        state.isSolved && state.isPlayerMistake ->
+                            "Ошибка на ${state.moveNumber}-м ходу исправлена!"
+                        state.isSolved ->
+                            "Ответ на ${state.moveNumber}-м ходу найден!"
+                        state.isPlayerMistake ->
+                            "Исправьте ход ${state.moveNumber}"
+                        else ->
+                            "Ответ на ошибку (${state.moveNumber})"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = if (state.isSolved) LocalChessPalette.current.positive else MaterialTheme.colorScheme.primary
                 )
                 if (state.isCheckingEngine) {
-                    SkeletonBox(height = 16.dp, width = 16.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
             }
 
@@ -1036,6 +1298,62 @@ internal fun RetryMistakePanel(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            if (state.isSolved) {
+                val assistedNote = state.hintLevel > 0 || state.answerRevealedBeforeRetry
+                when {
+                    state.savedRepetitionMessage != null -> {
+                        Text(
+                            text = state.savedRepetitionMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    onSaveToRepetition != null -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                onClick = onSaveToRepetition,
+                                enabled = !state.isSavingRepetition,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    if (state.isSavingRepetition) {
+                                        "Сохраняем позицию..."
+                                    } else {
+                                        "Сохранить к повторению"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            if (assistedNote) {
+                                Text(
+                                    text = "Решение было показано или подсказано — запишется для скорого повтора без зачёта самостоятельности.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                if (onVerifyOnAnotherPosition != null) {
+                    OutlinedButton(
+                        onClick = onVerifyOnAnotherPosition,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Проверить на другой позиции",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             var more by remember(state.targetMoveIndex, state.isSolved) { mutableStateOf(false) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1054,7 +1372,10 @@ internal fun RetryMistakePanel(
                 val canReturn = !state.isSolved && state.hintLevel < 2
                 if (canReturn || onPracticeInTrainer != null || (state.isSolved && onShowLine != null)) {
                     Box {
-                        IconButton(onClick = { more = true }) {
+                        IconButton(
+                            onClick = { more = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Действия разбора")
                         }
                         DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
@@ -1072,6 +1393,7 @@ internal fun RetryMistakePanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VariationSandboxPanel(
     steps: List<GameReviewHelper.VariationStep>,
@@ -1100,44 +1422,44 @@ private fun VariationSandboxPanel(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
                     onClick = onStepBack,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                    modifier = Modifier.height(28.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Undo,
                         contentDescription = "Отменить ход",
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Назад", fontSize = 11.sp)
+                    Text("Назад", style = MaterialTheme.typography.labelMedium)
                 }
                 if (onAnalyzeWithEngine != null) {
                     OutlinedButton(
                         onClick = onAnalyzeWithEngine,
-                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Psychology,
                             contentDescription = "Оценить позицию",
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Оценить", fontSize = 11.sp)
+                        Text("Оценить", style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 FilledTonalButton(
                     onClick = onExitVariation,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(28.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Вернуться к партии", fontSize = 11.sp)
+                    Text("Вернуться к партии", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -1164,8 +1486,8 @@ private fun EngineLineCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (state.isLoading) {
-                SkeletonBox(height = 16.dp, width = 16.dp)
-                Spacer(modifier = Modifier.width(8.dp))
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "Stockfish считает лучшую линию...",
                     style = MaterialTheme.typography.bodySmall,
@@ -1189,7 +1511,7 @@ private fun EngineLineCard(
                         }
                         Text(
                             text = if (state.isAlternativeBeforeMove) {
-                                "Сильнейшее продолжение"
+                                "Лучший вариант (до ошибки)"
                             } else {
                                 "Stockfish"
                             },
@@ -1214,10 +1536,10 @@ private fun EngineLineCard(
                 if (onPlayBestMove != null) {
                     FilledTonalButton(
                         onClick = onPlayBestMove,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("▶ Ход", fontSize = 11.sp)
+                        Text("▶ Ход", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1338,16 +1660,18 @@ internal fun AnalyzedMoveInfoCard(
                 }
             }
 
-            analyzedMove.comment?.takeIf { onRevealAnswer == null && it.isNotBlank() }?.let { comment ->
-                Text(
-                    text = comment,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-                    lineHeight = 16.sp
-                )
-            }
+            com.example.chessmentor.presentation.ui.components.MistakeExplanationBlock(
+                comment = analyzedMove.comment,
+                answerConcealed = onRevealAnswer != null
+            )
 
-            MistakeReviewActions(onRetryMove, onRevealAnswer, onShowEngineLine, onPracticeInTrainer)
+            MistakeReviewActions(
+                onRetryMove = onRetryMove,
+                onRevealAnswer = onRevealAnswer,
+                onShowEngineLine = onShowEngineLine,
+                onPracticeInTrainer = onPracticeInTrainer,
+                isPlayerMove = isPlayerMove
+            )
         }
     }
 }
@@ -1364,39 +1688,147 @@ internal fun ReviewNavigationBar(
     onGoToPrevious: () -> Unit,
     onGoToNext: () -> Unit,
     onNextKeyMoment: () -> Unit,
-    onGoToEnd: () -> Unit
+    onGoToEnd: () -> Unit,
+    bottomInset: Dp = 0.dp,
+    startInset: Dp = 0.dp,
+    endInset: Dp = 0.dp
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val canGoBack = currentMoveIndex > -1 || isInOverlay
     val canGoForward = currentMoveIndex < totalMoves - 1 || isInOverlay
     Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = bottomInset, start = startInset, end = endInset)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            IconButton(onClick = onGoToPrevious, enabled = canGoBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Предыдущий ход")
-            }
-            Text("${(currentMoveIndex + 1).coerceAtLeast(0)}/$totalMoves",
-                style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
-            IconButton(onClick = onGoToNext, enabled = canGoForward) {
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Следующий ход")
-            }
-            Button(onClick = onNextKeyMoment, enabled = hasNextKeyMoment,
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text("К моменту", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Другие переходы")
+            val wrapMomentAction = maxWidth < (240 * LocalDensity.current.fontScale).dp
+            if (wrapMomentAction) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onGoToPrevious,
+                                enabled = canGoBack,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Предыдущий ход")
+                            }
+                            Text(
+                                text = "${(currentMoveIndex + 1).coerceAtLeast(0)}/$totalMoves",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                            IconButton(
+                                onClick = onGoToNext,
+                                enabled = canGoForward,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Следующий ход")
+                            }
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Другие переходы")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("Предыдущий ключевой момент") }, enabled = hasPreviousKeyMoment,
+                                    onClick = { menuOpen = false; onPreviousKeyMoment() })
+                                DropdownMenuItem(text = { Text("В начало партии") }, enabled = canGoBack,
+                                    onClick = { menuOpen = false; onGoToStart() })
+                                DropdownMenuItem(text = { Text("В конец партии") }, enabled = canGoForward,
+                                    onClick = { menuOpen = false; onGoToEnd() })
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onNextKeyMoment,
+                        enabled = hasNextKeyMoment,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "К моменту",
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Предыдущий ключевой момент") }, enabled = hasPreviousKeyMoment,
-                        onClick = { menuOpen = false; onPreviousKeyMoment() })
-                    DropdownMenuItem(text = { Text("В начало партии") }, enabled = canGoBack,
-                        onClick = { menuOpen = false; onGoToStart() })
-                    DropdownMenuItem(text = { Text("В конец партии") }, enabled = canGoForward,
-                        onClick = { menuOpen = false; onGoToEnd() })
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onGoToPrevious,
+                        enabled = canGoBack,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Предыдущий ход")
+                    }
+                    Text(
+                        text = "${(currentMoveIndex + 1).coerceAtLeast(0)}/$totalMoves",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                    IconButton(
+                        onClick = onGoToNext,
+                        enabled = canGoForward,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Следующий ход")
+                    }
+                    Button(
+                        onClick = onNextKeyMoment,
+                        enabled = hasNextKeyMoment,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "К моменту",
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuOpen = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Другие переходы")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Предыдущий ключевой момент") }, enabled = hasPreviousKeyMoment,
+                                onClick = { menuOpen = false; onPreviousKeyMoment() })
+                            DropdownMenuItem(text = { Text("В начало партии") }, enabled = canGoBack,
+                                onClick = { menuOpen = false; onGoToStart() })
+                            DropdownMenuItem(text = { Text("В конец партии") }, enabled = canGoForward,
+                                onClick = { menuOpen = false; onGoToEnd() })
+                        }
+                    }
                 }
             }
         }

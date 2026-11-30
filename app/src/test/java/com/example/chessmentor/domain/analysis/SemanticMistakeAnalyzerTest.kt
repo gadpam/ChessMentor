@@ -99,4 +99,19 @@ class SemanticMistakeAnalyzerTest {
         assertEquals(TacticalMotif.FORK, result.tacticalMotif)
         assertEquals("d5c7", result.betterMoveInfo?.moveUci)
     }
+
+    @Test
+    fun detectMotif_recognizesDeflectionAndOverloading() {
+        // Отвлечение: 1. Qxd5! отвлекает чёрного ферзя d8 от защиты поля e8 под 2. Re8#
+        val deflectionBoard = Board().apply {
+            loadFromFen("3q2k1/5ppp/8/3n4/3Q4/8/8/4R1K1 w - - 0 1")
+        }
+        assertEquals(TacticalMotif.DEFLECTION, analyzer.detectMotif(deflectionBoard, "d4d5"))
+
+        // Перегрузка: чёрный ферзь b7 одновременно защищает ладью a8 и слона e7; 1. Rxe7!
+        val overloadingBoard = Board().apply {
+            loadFromFen("r5k1/1q2bppp/8/8/8/8/8/R3R1K1 w - - 0 1")
+        }
+        assertEquals(TacticalMotif.OVERLOADING, analyzer.detectMotif(overloadingBoard, "e1e7"))
+    }
 }

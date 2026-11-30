@@ -22,11 +22,15 @@ import com.example.chessmentor.domain.repository.UserRepository
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.GamePhaseKind
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.StatsPeriod
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.TrendDirection
+import com.example.chessmentor.domain.training.AttemptMetadata
+import com.example.chessmentor.domain.training.HintUsage
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.domain.usecase.GetUserStatisticsUseCase
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneOffset
@@ -212,6 +216,29 @@ class PlayerAnalyticsCalculatorTest {
         // Тома ECO: B (4 партии) и C (1 партия)
         assertEquals(listOf('B', 'C'), rep.ecoFamilies.map { it.code })
         assertEquals(4, rep.ecoFamilies.first { it.code == 'B' }.gamesCount)
+
+        // Проверяем унификацию A40 ("Дебют ферзевых пешек") и локализацию Chess.com ECOUrl
+        val a40Game = Game(
+            id = 99L,
+            userId = 1L,
+            pgnData = """
+                [White "Hero"]
+                [Black "Rival"]
+                [Result "1-0"]
+                [ECO "A40"]
+                [ECOUrl "https://www.chess.com/openings/Queens-Pawn-Opening-Horwitz-Defense-2.c4-e6"]
+                1. d4 e6 2. c4 b6 1-0
+            """.trimIndent(),
+            playerColor = ChessColor.WHITE,
+            playedAt = fixedNow - 10L
+        )
+        val a40Rep = PlayerAnalyticsCalculator.computeGameAnalytics(
+            games = listOf(a40Game),
+            analyzedMovesByGameId = emptyMap(),
+            mistakesByGameId = emptyMap(),
+            nowMs = fixedNow
+        ).repertoire
+        assertEquals("Дебют ферзевых пешек", a40Rep.whiteOpenings.first().openingName)
     }
 
     @Test
@@ -282,6 +309,49 @@ class PlayerAnalyticsCalculatorTest {
         assertEquals(2, report.timeTrouble.timeTroubleMovesCount)
         assertTrue(report.timeTrouble.hasComparison)
         assertTrue((report.timeTrouble.accuracyDropPercent ?: 0.0) > 40.0)
+        val worst = report.timeTrouble.worstEpisode
+        assertNotNull(worst)
+        assertEquals(10L, worst!!.gameId)
+        assertEquals(4, worst.moveIndex)
+        assertEquals(3, worst.moveNumber)
+        assertEquals("Bc4", worst.san)
+        assertEquals(15, worst.clockSeconds)
+        assertEquals(300, worst.evalLoss)
+    }
+
+    @Test
+    fun `timeTrouble fallback points to clocked game even before detailed moves exist`() {
+        val clockedPgn = """
+            [Event "Blitz"]
+            [White "Me"]
+            [Black "ClockRival"]
+            [Result "0-1"]
+            [TimeControl "180+0"]
+
+            1. e4 {[%clk 0:00:12]} e5 {[%clk 0:02:55]} 0-1
+        """.trimIndent()
+
+        val game = Game(
+            id = 42L,
+            userId = 1L,
+            pgnData = clockedPgn,
+            playerColor = ChessColor.WHITE,
+            timeControl = "180+0",
+            playedAt = fixedNow - dayMs,
+            analysisStatus = AnalysisStatus.PENDING
+        )
+
+        val report = PlayerAnalyticsCalculator.computeGameAnalytics(
+            games = listOf(game),
+            analyzedMovesByGameId = emptyMap(),
+            mistakesByGameId = emptyMap(),
+            nowMs = fixedNow
+        )
+
+        assertEquals(1, report.timeTrouble.gamesWithClocks)
+        assertEquals(1, report.timeTrouble.gamesWithTimeTrouble)
+        assertNull(report.timeTrouble.worstEpisode)
+        assertEquals(42L, report.timeTrouble.fallbackTimeTroubleGameId)
     }
 
     @Test
@@ -455,6 +525,141 @@ class PlayerAnalyticsCalculatorTest {
         assertNotNull(stats.coachingActions.firstOrNull())
     }
 
+    @Test
+    fun `undated games stay in ALL time but are excluded from 7d 30d and daily activity`() {
+        val dated = sampleGame(1L, ChessColor.WHITE, "1-0", "C50", "Итальянская партия", 1500, "180+2", fixedNow - dayMs, 88.0, 22, 0)
+        val undated = sampleGame(2L, ChessColor.BLACK, "0-1", "B10", "Защита Каро-Канн", 1520, "180+2", 0L, 90.0, 18, 0)
+
+        val allReport = PlayerAnalyticsCalculator.computeGameAnalytics(
+            listOf(dated, undated), emptyMap(), emptyMap(), StatsPeriod.ALL, fixedNow
+        )
+        val weekReport = PlayerAnalyticsCalculator.computeGameAnalytics(
+            listOf(dated, undated), emptyMap(), emptyMap(), StatsPeriod.LAST_7_DAYS, fixedNow
+        )
+        val monthReport = PlayerAnalyticsCalculator.computeGameAnalytics(
+            listOf(dated, undated), emptyMap(), emptyMap(), StatsPeriod.LAST_30_DAYS, fixedNow
+        )
+
+        assertEquals(2, allReport.overall.gamesCount)
+        assertEquals(1, weekReport.overall.gamesCount)
+        assertEquals(1, monthReport.overall.gamesCount)
+
+        val (activity, streak) = PlayerAnalyticsCalculator.computeDailyActivity(
+            games = listOf(dated, undated),
+            attempts = emptyList(),
+            nowMs = fixedNow,
+            zoneId = ZoneOffset.UTC
+        )
+        assertEquals(1, activity.sumOf { it.gamesCount })
+        assertEquals(1, streak)
+    }
+
+    @Test
+    fun `equal phase accuracy hides strongest weakest and endgame coaching names calculation mode`() {
+        val equalGame = sampleGame(1L, ChessColor.WHITE, "1/2-1/2", "C50", "Итальянская партия", 1500, "300+0", fixedNow - dayMs, 95.0, 10, 0)
+        val equalMoves = buildList {
+            for (m in 1..4) add(playerMove(1L, m * 2 - 2, m, ChessColor.WHITE, "e4", MoveQuality.BEST_MOVE, 20, 20))
+            for (m in 13..16) add(playerMove(1L, m * 2 - 2, m, ChessColor.WHITE, "Nc3", MoveQuality.BEST_MOVE, 20, 20))
+            for (m in 31..34) add(playerMove(1L, m * 2 - 2, m, ChessColor.WHITE, "Kf2", MoveQuality.BEST_MOVE, 20, 20))
+        }
+        val equalReport = PlayerAnalyticsCalculator.computeGameAnalytics(
+            listOf(equalGame),
+            mapOf(1L to equalMoves),
+            emptyMap(),
+            StatsPeriod.ALL,
+            fixedNow
+        )
+        assertNull(equalReport.phases.strongest)
+        assertNull(equalReport.phases.weakest)
+
+        val endgameWeakGame = sampleGame(2L, ChessColor.WHITE, "0-1", "D35", "Ферзевый гамбит", 1500, "300+0", fixedNow - dayMs, 74.0, 40, 2)
+        val endgameWeakMoves = buildList {
+            for (m in 1..4) add(playerMove(2L, m * 2 - 2, m, ChessColor.WHITE, "d4", MoveQuality.BEST_MOVE, 20, 20))
+            for (m in 13..16) add(playerMove(2L, m * 2 - 2, m, ChessColor.WHITE, "Nf3", MoveQuality.BEST_MOVE, 20, 20))
+            for (m in 31..34) add(playerMove(2L, m * 2 - 2, m, ChessColor.WHITE, "Ke2", MoveQuality.BLUNDER, 50, -320))
+        }
+        val weakEndgameReport = PlayerAnalyticsCalculator.computeGameAnalytics(
+            listOf(endgameWeakGame),
+            mapOf(2L to endgameWeakMoves),
+            emptyMap(),
+            StatsPeriod.ALL,
+            fixedNow
+        )
+        val endgameActions = PlayerAnalyticsCalculator.buildCoachingActions(
+            report = weakEndgameReport,
+            dueForReviewCount = 0,
+            personalMistakeExercises = 0,
+            impulsiveMistakeCount = 0,
+            impulsiveMistakeRatePercent = 0,
+            weakPatterns = listOf(
+                com.example.chessmentor.domain.training.PatternMastery(
+                    pattern = TacticalPattern.SKEWER,
+                    totalAttempts = 6,
+                    solvedAttempts = 2,
+                    uniqueExercisesAttempted = 4,
+                    uniqueExercisesSolved = 2,
+                    unresolvedCount = 2,
+                    accuracyPercent = 33,
+                    level = com.example.chessmentor.domain.training.MasteryLevel.WEAK,
+                    masteryPercent = 28,
+                    firstTryAccuracyPercent = 17
+                )
+            ),
+            problemThemes = emptyList()
+        )
+        val phaseAction = endgameActions.first { it.trainingMode == TrainingMode.DeepCalculation }
+        assertEquals("Режим «Расчёт»", phaseAction.actionLabel)
+        assertTrue(phaseAction.title.contains("ходы 31+"))
+
+        val skewerAction = endgameActions.first { it.trainingMode == TrainingMode.ByTheme(TacticalTheme.PIN) }
+        assertEquals("Открыть «Связка и рентген»", skewerAction.actionLabel)
+        assertTrue(skewerAction.description.contains("Связка и рентген"))
+    }
+
+    @Test
+    fun computeDailyActivity_excludesRevealedAndFullHintAttemptsFromSolvedAndStreak() {
+        val now = 1_730_000_000_000L
+        val revealedSolvedTrue = ExerciseAttempt(
+            id = 1L,
+            userId = 1L,
+            exerciseId = 10L,
+            solved = true,
+            timeSpentSeconds = 2,
+            movesMade = AttemptMetadata.buildTaggedMoves(listOf("d1d8"), solutionRevealed = true),
+            attemptedAt = now
+        )
+        val fullHintSolvedTrue = ExerciseAttempt(
+            id = 2L,
+            userId = 1L,
+            exerciseId = 11L,
+            solved = true,
+            timeSpentSeconds = 4,
+            movesMade = AttemptMetadata.buildTaggedMoves(listOf("e2e4"), hintUsage = HintUsage.FULL_SOLUTION),
+            attemptedAt = now - dayMs
+        )
+        val pieceHintSolved = ExerciseAttempt(
+            id = 3L,
+            userId = 1L,
+            exerciseId = 12L,
+            solved = true,
+            timeSpentSeconds = 11,
+            movesMade = AttemptMetadata.buildTaggedMoves(listOf("g1f3"), hintUsage = HintUsage.PIECE_HIGHLIGHT),
+            attemptedAt = now - 2 * dayMs
+        )
+
+        val (series, streak) = PlayerAnalyticsCalculator.computeDailyActivity(
+            games = emptyList(),
+            attempts = listOf(revealedSolvedTrue, fullHintSolvedTrue, pieceHintSolved),
+            nowMs = now,
+            zoneId = ZoneOffset.UTC,
+            daysCount = 4
+        )
+        assertEquals(0, series.last().puzzlesSolved)
+        assertEquals(0, series[series.lastIndex - 1].puzzlesSolved)
+        assertEquals(1, series[series.lastIndex - 2].puzzlesSolved)
+        assertEquals(0, streak)
+    }
+
     // ==================== ТЕСТОВЫЕ ХЕЛПЕРЫ ====================
 
     private fun sampleGame(
@@ -620,7 +825,7 @@ class PlayerAnalyticsCalculatorTest {
             override suspend fun countExercises(): Int = stored.size
             override suspend fun countGlobalExercises(): Int = stored.count { it.sourceGameId == null }
             override suspend fun hasUserSolvedExercise(userId: Long, exerciseId: Long): Boolean =
-                attempts.any { it.userId == userId && it.exerciseId == exerciseId && it.solved }
+                attempts.any { it.userId == userId && it.exerciseId == exerciseId && AttemptMetadata.isIndependentSolve(it) }
             override suspend fun saveExercise(exercise: Exercise): Exercise {
                 val saved = if (exercise.id == null) exercise.copy(id = nextId++) else exercise
                 stored.removeAll { it.id == saved.id }

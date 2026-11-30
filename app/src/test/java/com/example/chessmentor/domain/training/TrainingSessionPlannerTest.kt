@@ -104,4 +104,73 @@ class TrainingSessionPlannerTest {
         assertEquals(90, sharp.firstTryAccuracyPercent)
         assertEquals(14, sharp.averageTimeSeconds)
     }
+
+    @Test
+    fun buildSessionSummary_separatesSkippedPuzzlesFromMistakes() {
+        val partialSkip = TrainingSessionPlanner.buildSessionSummary(
+            totalExercises = 10,
+            cleanFirstTryCount = 6,
+            solvedTotalCount = 6,
+            failedOrRevealedCount = 0,
+            impulsiveMistakeCount = 0,
+            netRatingDelta = 30,
+            totalTimeSeconds = 72,
+            missedPatternNames = emptyList(),
+            skippedCount = 4
+        )
+        assertEquals(4, partialSkip.skippedCount)
+        assertEquals(100, partialSkip.firstTryAccuracyPercent)
+        assertEquals(12, partialSkip.averageTimeSeconds)
+        assertTrue(partialSkip.missedPatternNames.isEmpty())
+        assertTrue(partialSkip.coachTakeaway.contains("Пропущенные", ignoreCase = true))
+
+        val allSkipped = TrainingSessionPlanner.buildSessionSummary(
+            totalExercises = 10,
+            cleanFirstTryCount = 0,
+            solvedTotalCount = 0,
+            failedOrRevealedCount = 0,
+            impulsiveMistakeCount = 0,
+            netRatingDelta = 0,
+            totalTimeSeconds = 0,
+            missedPatternNames = emptyList(),
+            skippedCount = 10
+        )
+        assertEquals(10, allSkipped.skippedCount)
+        assertEquals(0, allSkipped.firstTryAccuracyPercent)
+        assertEquals("Все позиции пропущены", allSkipped.headline)
+    }
+
+    @Test
+    fun buildSessionSummary_capsHeadlineWhenMajoritySkippedAndChecksPhaseOffsets() {
+        val majoritySkipped = TrainingSessionPlanner.buildSessionSummary(
+            totalExercises = 10,
+            cleanFirstTryCount = 4,
+            solvedTotalCount = 4,
+            failedOrRevealedCount = 0,
+            impulsiveMistakeCount = 0,
+            netRatingDelta = 20,
+            totalTimeSeconds = 40,
+            missedPatternNames = emptyList(),
+            skippedCount = 6
+        )
+        assertEquals(100, majoritySkipped.firstTryAccuracyPercent)
+        assertEquals("Частичная сессия (4 из 10)", majoritySkipped.headline)
+
+        val earlyAborted = TrainingSessionPlanner.buildSessionSummary(
+            totalExercises = 10,
+            cleanFirstTryCount = 2,
+            solvedTotalCount = 2,
+            failedOrRevealedCount = 0,
+            impulsiveMistakeCount = 0,
+            netRatingDelta = 10,
+            totalTimeSeconds = 12,
+            missedPatternNames = emptyList(),
+            skippedCount = 8
+        )
+        assertEquals("Сессия завершена досрочно", earlyAborted.headline)
+        assertFalse(earlyAborted.coachTakeaway.contains("режим «Расчёт»"))
+
+        assertEquals(-10, SessionPhase.WARMUP.difficultyOffset)
+        assertEquals(12, SessionPhase.DEEP_CALCULATION.difficultyOffset)
+    }
 }

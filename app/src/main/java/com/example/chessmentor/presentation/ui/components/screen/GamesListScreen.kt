@@ -1,6 +1,7 @@
 // presentation/ui/screen/GamesListScreen.kt
 package com.example.chessmentor.presentation.ui.components.screen
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.verticalScroll
@@ -8,20 +9,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,22 +33,23 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
+import com.example.chessmentor.presentation.ui.components.theme.ChessMentorTheme
 import com.example.chessmentor.R
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.engine.EngineStatus
 import com.example.chessmentor.domain.entity.AnalysisStatus
 import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.domain.entity.Game
+import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.StatsPeriod
 import com.example.chessmentor.presentation.ui.components.BrandEmptyState
 import com.example.chessmentor.presentation.ui.components.ListSkeleton
 import com.example.chessmentor.presentation.ui.components.MessageCard
@@ -88,6 +87,15 @@ private data class IndexedGame(
     val info: PgnParser.GameCardInfo
 )
 
+internal fun filterGameByPeriod(
+    playedAt: Long,
+    period: StatsPeriod,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    val cutoff = period.cutoffMillis(nowMs) ?: return true
+    return playedAt > 0L && playedAt >= cutoff
+}
+
 @Composable
 fun GamesListScreen(
     paddingValues: PaddingValues,
@@ -99,13 +107,15 @@ fun GamesListScreen(
     onOpenEngineSettings: (() -> Unit)? = null,
     initialSearchQuery: String? = null,
     initialColorFilter: ChessColor? = null,
-    onInitialFilterConsumed: () -> Unit = {}
+    onInitialFilterConsumed: () -> Unit = {},
+    initialPeriodFilter: StatsPeriod? = null
 ) {
     val games = gameViewModel.userGames.toList()
     val message by gameViewModel.message
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
-    val isLoading by gameViewModel.isLoading
+    val isLoadingLibrary by gameViewModel.isLoadingLibrary
+    val libraryRefreshError by gameViewModel.libraryRefreshError
+    val pendingLibraryRefresh by gameViewModel.pendingLibraryRefresh
+    val isAnalyzing by gameViewModel.isAnalyzing
 
     val engineStatus by container.chessEngine.status.collectAsState()
     val analysisProgress by gameViewModel.analysisProgress.collectAsState(initial = null)
@@ -114,34 +124,52 @@ fun GamesListScreen(
     // диалог прогресса по-прежнему привязан к нужной карточке.
     val requestedGameId by gameViewModel.libraryAnalysisRequestedGameId
 
-    var searchQuery by remember { mutableStateOf(initialSearchQuery.orEmpty()) }
-    var activeFilter by remember {
+    var searchQuery by rememberSaveable { mutableStateOf(initialSearchQuery.orEmpty()) }
+    var activeFilterName by rememberSaveable {
         mutableStateOf(
             when (initialColorFilter) {
-                ChessColor.WHITE -> LibraryFilter.WHITE
-                ChessColor.BLACK -> LibraryFilter.BLACK
-                null -> LibraryFilter.ALL
+                ChessColor.WHITE -> LibraryFilter.WHITE.name
+                ChessColor.BLACK -> LibraryFilter.BLACK.name
+                null -> LibraryFilter.ALL.name
             }
         )
     }
-    var activeSort by remember { mutableStateOf(LibrarySort.NEWEST) }
+    var activeSortName by rememberSaveable { mutableStateOf(LibrarySort.NEWEST.name) }
+    var activePeriodName by rememberSaveable {
+        mutableStateOf((initialPeriodFilter ?: StatsPeriod.ALL).name)
+    }
+    val activeFilter = LibraryFilter.entries.firstOrNull { it.name == activeFilterName } ?: LibraryFilter.ALL
+    val activeSort = LibrarySort.entries.firstOrNull { it.name == activeSortName } ?: LibrarySort.NEWEST
+    val activePeriod = StatsPeriod.entries.firstOrNull { it.name == activePeriodName } ?: StatsPeriod.ALL
     var sortMenuExpanded by remember { mutableStateOf(false) }
 
     val focusManager = LocalFocusManager.current
     val showAllGames = {
         searchQuery = ""
-        activeFilter = LibraryFilter.ALL
+        activeFilterName = LibraryFilter.ALL.name
+        activePeriodName = StatsPeriod.ALL.name
         focusManager.clearFocus()
     }
 
-    LaunchedEffect(initialSearchQuery, initialColorFilter) {
-        if (!initialSearchQuery.isNullOrBlank() || initialColorFilter != null) {
+    var searchOpen by rememberSaveable {
+        mutableStateOf(
+            !initialSearchQuery.isNullOrBlank() ||
+                initialColorFilter != null ||
+                (initialPeriodFilter != null && initialPeriodFilter != StatsPeriod.ALL)
+        )
+    }
+
+    LaunchedEffect(initialSearchQuery, initialColorFilter, initialPeriodFilter) {
+        val hasIncomingPeriod = initialPeriodFilter != null && initialPeriodFilter != StatsPeriod.ALL
+        if (!initialSearchQuery.isNullOrBlank() || initialColorFilter != null || hasIncomingPeriod) {
             searchQuery = initialSearchQuery.orEmpty()
-            activeFilter = when (initialColorFilter) {
-                ChessColor.WHITE -> LibraryFilter.WHITE
-                ChessColor.BLACK -> LibraryFilter.BLACK
-                null -> LibraryFilter.ALL
+            activeFilterName = when (initialColorFilter) {
+                ChessColor.WHITE -> LibraryFilter.WHITE.name
+                ChessColor.BLACK -> LibraryFilter.BLACK.name
+                null -> LibraryFilter.ALL.name
             }
+            activePeriodName = (initialPeriodFilter ?: StatsPeriod.ALL).name
+            searchOpen = true
             onInitialFilterConsumed()
         }
     }
@@ -160,8 +188,9 @@ fun GamesListScreen(
         list
     }
 
-    val filteredGames = remember(indexedGames, searchQuery, activeFilter, activeSort) {
+    val filteredGames = remember(indexedGames, searchQuery, activeFilter, activeSort, activePeriod) {
         val query = searchQuery.trim().lowercase(Locale.ROOT)
+        val nowMs = System.currentTimeMillis()
         val filtered = indexedGames.filter { item ->
             val matchesFilter = when (activeFilter) {
                 LibraryFilter.ALL -> true
@@ -174,47 +203,73 @@ fun GamesListScreen(
                 LibraryFilter.BLACK -> item.game.playerColor == ChessColor.BLACK
             }
             val matchesQuery = query.isEmpty() || query in item.info.searchBlob
-            matchesFilter && matchesQuery
+            val matchesPeriod = filterGameByPeriod(item.game.playedAt, activePeriod, nowMs)
+            matchesFilter && matchesQuery && matchesPeriod
         }
 
         when (activeSort) {
-            LibrarySort.NEWEST -> filtered.sortedByDescending { it.game.playedAt }
-            LibrarySort.OLDEST -> filtered.sortedBy { it.game.playedAt }
+            LibrarySort.NEWEST -> filtered.sortedWith(
+                compareByDescending<IndexedGame> { it.game.playedAt > 0L }
+                    .thenByDescending { it.game.playedAt }
+                    .thenByDescending { it.game.id ?: 0L }
+            )
+            LibrarySort.OLDEST -> filtered.sortedWith(
+                compareByDescending<IndexedGame> { it.game.playedAt > 0L }
+                    .thenBy { it.game.playedAt }
+                    .thenBy { it.game.id ?: 0L }
+            )
             LibrarySort.ACCURACY_DESC -> filtered.sortedWith(
                 compareByDescending<IndexedGame> { it.game.isAnalyzed() }
                     .thenByDescending { it.game.accuracy ?: -1.0 }
+                    .thenByDescending { it.game.playedAt > 0L }
                     .thenByDescending { it.game.playedAt }
+                    .thenByDescending { it.game.id ?: 0L }
             )
             LibrarySort.ACCURACY_ASC -> filtered.sortedWith(
                 compareByDescending<IndexedGame> { it.game.isAnalyzed() }
                     .thenBy { it.game.accuracy ?: 101.0 }
+                    .thenByDescending { it.game.playedAt > 0L }
                     .thenByDescending { it.game.playedAt }
+                    .thenByDescending { it.game.id ?: 0L }
             )
             LibrarySort.MOST_BLUNDERS -> filtered.sortedWith(
                 compareByDescending<IndexedGame> { it.game.isAnalyzed() }
                     .thenByDescending { it.game.blundersCount }
                     .thenByDescending { it.game.totalMistakes }
+                    .thenByDescending { it.game.playedAt > 0L }
                     .thenByDescending { it.game.playedAt }
+                    .thenByDescending { it.game.id ?: 0L }
             )
         }
     }
 
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
     val chronological = activeSort == LibrarySort.NEWEST || activeSort == LibrarySort.OLDEST
     val duplicateKeys = remember(indexedGames) {
         indexedGames.groupingBy { it.info.title to it.info.dateLabel }.eachCount().filterValues { it > 1 }.keys
     }
+    val listState = rememberLazyListState()
+    val layoutDirection = LocalLayoutDirection.current
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .padding(paddingValues)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .imePadding(),
+        contentPadding = PaddingValues(
+            top = 12.dp + paddingValues.calculateTopPadding(),
+            bottom = 12.dp + paddingValues.calculateBottomPadding(),
+            start = 16.dp + paddingValues.calculateStartPadding(layoutDirection),
+            end = 16.dp + paddingValues.calculateEndPadding(layoutDirection)
+        ),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (indexedGames.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Партий: ${indexedGames.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = { searchOpen = !searchOpen; focusManager.clearFocus() }) {
+                IconButton(
+                    onClick = { searchOpen = !searchOpen; focusManager.clearFocus() },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Default.Search, contentDescription = "Поиск и фильтры")
                 }
                 AddGameButton(onNavigateToUpload)
@@ -244,11 +299,47 @@ fun GamesListScreen(
             }
         }
 
-        if (isLoading && indexedGames.isEmpty()) {
+        if (libraryRefreshError || pendingLibraryRefresh) {
+            item(key = "library-refresh-banner") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (pendingLibraryRefresh) {
+                                "Новые партии сохранены, но список ещё не обновился"
+                            } else {
+                                "Не удалось загрузить список партий"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        FilledTonalButton(
+                            onClick = { gameViewModel.refreshLibrary() },
+                            enabled = !isLoadingLibrary,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Обновить список")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLoadingLibrary && indexedGames.isEmpty()) {
             item {
                 ListSkeleton(itemCount = 3)
             }
-        } else if (indexedGames.isEmpty()) {
+        } else if (indexedGames.isEmpty() && !libraryRefreshError && !pendingLibraryRefresh) {
             item {
                 BrandEmptyState(
                     painter = painterResource(R.drawable.ic_empty_games),
@@ -258,31 +349,35 @@ fun GamesListScreen(
                     actionLabel = "Импортировать партии"
                 )
             }
-        } else {
+        } else if (indexedGames.isNotEmpty()) {
             // Поиск + сортировка + быстрые фильтры
             if (searchOpen) item {
                 LibrarySearchAndFilters(
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
                     activeFilter = activeFilter,
-                    onFilterChange = { activeFilter = it },
+                    onFilterChange = { activeFilterName = it.name },
                     activeSort = activeSort,
                     sortMenuExpanded = sortMenuExpanded,
                     onSortMenuToggle = { sortMenuExpanded = it },
                     onSortChange = {
-                        activeSort = it
+                        activeSortName = it.name
                         sortMenuExpanded = false
                     },
                     shownCount = filteredGames.size,
                     totalCount = indexedGames.size,
-                    onShowAll = showAllGames
+                    onShowAll = showAllGames,
+                    activePeriod = activePeriod,
+                    onPeriodReset = { activePeriodName = StatsPeriod.ALL.name }
                 )
             }
 
-            if (!searchOpen && (activeFilter != LibraryFilter.ALL || searchQuery.isNotBlank() || activeSort != LibrarySort.NEWEST)) item {
+            if (!searchOpen && (activeFilter != LibraryFilter.ALL || activePeriod != StatsPeriod.ALL || searchQuery.isNotBlank() || activeSort != LibrarySort.NEWEST)) item {
                 TextButton(onClick = { searchOpen = true }) {
                     Text(listOfNotNull(searchQuery.takeIf { it.isNotBlank() }?.let { "«$it»" },
-                        activeFilter.label.takeIf { activeFilter != LibraryFilter.ALL }, activeSort.label,
+                        activeFilter.label.takeIf { activeFilter != LibraryFilter.ALL },
+                        activePeriod.displayName.takeIf { activePeriod != StatsPeriod.ALL },
+                        activeSort.label,
                         "${filteredGames.size} из ${games.size}").joinToString(" · "))
                 }
             }
@@ -291,7 +386,8 @@ fun GamesListScreen(
                     NoMatchingGamesCard(
                         query = searchQuery.trim(),
                         filter = activeFilter,
-                        onShowAll = showAllGames
+                        onShowAll = showAllGames,
+                        period = activePeriod
                     )
                 }
             } else {
@@ -309,7 +405,7 @@ fun GamesListScreen(
                         info = item.info,
                         showDate = !chronological,
                         showNumber = (item.info.title to item.info.dateLabel) in duplicateKeys,
-                        isBusy = isLoading,
+                        isBusy = isAnalyzing,
                         onClick = { onGameClick(game) },
                         onAnalyze = { id, retry ->
                             gameViewModel.analyzeGameWithProgress(
@@ -320,16 +416,12 @@ fun GamesListScreen(
                         },
                         onDelete = {
                             game.id?.let { gameViewModel.deleteGame(it) }
-                        },
-                        snackbarHostState = snackbarHostState,
-                        coroutineScope = coroutineScope
+                        }
                     )
                 }
             }
         }
     }
-
-    SnackbarHost(hostState = snackbarHostState)
 
     LibraryAnalysisFeedback(
         requestedGameId = requestedGameId,
@@ -371,6 +463,7 @@ internal fun LibraryAnalysisFeedback(
 internal fun AddGameButton(onAdd: () -> Unit) {
     TextButton(onClick = onAdd, modifier = Modifier.heightIn(min = 48.dp)) {
         Icon(Icons.Default.Add, contentDescription = "Добавить партию")
+        Spacer(modifier = Modifier.width(4.dp))
         Text("Добавить")
     }
 }
@@ -387,7 +480,9 @@ private fun LibrarySearchAndFilters(
     onSortChange: (LibrarySort) -> Unit,
     shownCount: Int,
     totalCount: Int,
-    onShowAll: () -> Unit
+    onShowAll: () -> Unit,
+    activePeriod: StatsPeriod = StatsPeriod.ALL,
+    onPeriodReset: () -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -408,7 +503,10 @@ private fun LibrarySearchAndFilters(
                 },
                 trailingIcon = if (searchQuery.isNotEmpty()) {
                     {
-                        IconButton(onClick = { onSearchChange("") }) {
+                        IconButton(
+                            onClick = { onSearchChange("") },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(Icons.Default.Clear, contentDescription = "Очистить поиск")
                         }
                     }
@@ -418,8 +516,12 @@ private fun LibrarySearchAndFilters(
             )
 
             Box {
-                FilledTonalIconButton(onClick = { onSortMenuToggle(true) },
-                    modifier = Modifier.semantics { stateDescription = activeSort.label }) {
+                FilledTonalIconButton(
+                    onClick = { onSortMenuToggle(true) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { stateDescription = activeSort.label }
+                ) {
                     Icon(Icons.Default.Sort, contentDescription = "Сортировка")
                 }
                 DropdownMenu(
@@ -450,6 +552,25 @@ private fun LibrarySearchAndFilters(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (activePeriod != StatsPeriod.ALL) {
+                FilterChip(
+                    selected = true,
+                    onClick = onPeriodReset,
+                    trailingIcon = {
+                        Icon(
+                            Icons.Default.Clear,
+                            contentDescription = "Сбросить период",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            "Период: ${activePeriod.displayName}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                )
+            }
             LibraryFilter.entries.forEach { filter ->
                 FilterChip(
                     selected = activeFilter == filter,
@@ -461,21 +582,26 @@ private fun LibrarySearchAndFilters(
             }
         }
 
-        if (activeFilter != LibraryFilter.ALL || searchQuery.isNotBlank() || activeSort != LibrarySort.NEWEST) {
+        if (activeFilter != LibraryFilter.ALL || activePeriod != StatsPeriod.ALL || searchQuery.isNotBlank() || activeSort != LibrarySort.NEWEST) {
             Text(
                 text = "Показано: $shownCount из $totalCount · ${activeSort.label}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        if (shownCount > 0 && (activeFilter != LibraryFilter.ALL || searchQuery.isNotBlank())) {
+        if (shownCount > 0 && (activeFilter != LibraryFilter.ALL || activePeriod != StatsPeriod.ALL || searchQuery.isNotBlank())) {
             TextButton(onClick = onShowAll) { Text("Показать все партии") }
         }
     }
 }
 
 @Composable
-private fun NoMatchingGamesCard(query: String, filter: LibraryFilter, onShowAll: () -> Unit) {
+private fun NoMatchingGamesCard(
+    query: String,
+    filter: LibraryFilter,
+    onShowAll: () -> Unit,
+    period: StatsPeriod = StatsPeriod.ALL
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -493,6 +619,7 @@ private fun NoMatchingGamesCard(query: String, filter: LibraryFilter, onShowAll:
                 text = buildList {
                     if (query.isNotEmpty()) add("Запрос: «$query»")
                     if (filter != LibraryFilter.ALL) add("Фильтр: ${filter.label}")
+                    if (period != StatsPeriod.ALL) add("Период: ${period.displayName}")
                 }.joinToString("\n"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -508,31 +635,45 @@ private fun NoMatchingGamesCard(query: String, filter: LibraryFilter, onShowAll:
 @Composable
 fun GameCard(
     game: Game,
-    info: PgnParser.GameCardInfo,
+    info: PgnParser.GameCardInfo = remember(game) { PgnParser.extractGameCardInfo(game) },
     showDate: Boolean = false,
     showNumber: Boolean = false,
     isBusy: Boolean = false,
     onClick: () -> Unit,
     onAnalyze: ((Long, Boolean) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
-    snackbarHostState: SnackbarHostState? = null,
-    coroutineScope: CoroutineScope? = null
+    @Suppress("UNUSED_PARAMETER") snackbarHostState: SnackbarHostState? = null,
+    @Suppress("UNUSED_PARAMETER") coroutineScope: CoroutineScope? = null
 ) {
     val id = game.id
     var menuOpen by rememberSaveable(id) { mutableStateOf(false) }
-    var pendingDeleteGame by remember { mutableStateOf<Game?>(null) }
-    var deleteJob by remember { mutableStateOf<Job?>(null) }
+    var confirmDelete by rememberSaveable(id) { mutableStateOf(false) }
     val white = game.playerColor == ChessColor.WHITE
     val detail = listOfNotNull(id?.takeIf { showNumber }?.let { "№$it" },
         info.dateLabel.takeIf { showDate }, info.timeControlLabel).joinToString(" · ")
     val identity: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(12.dp).background(if (white) Color.White else Color.Black, MaterialTheme.shapes.extraSmall)
-                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.extraSmall)
-                .semantics { contentDescription = if (white) "Вы белыми" else "Вы чёрными" })
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.example.chessmentor.presentation.ui.components.ChessSideBadge(
+                color = game.playerColor,
+                size = 22.dp,
+                semanticsDescription = if (white) "Вы белыми" else "Вы чёрными"
+            )
             Column {
-                Text(info.title.removePrefix("vs "), style = MaterialTheme.typography.titleMedium)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = info.title.removePrefix("vs "),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (detail.isNotEmpty()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -551,16 +692,21 @@ fun GameCard(
                     PgnParser.PlayerOutcome.LOSS -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 })
-            val scale = LocalDensity.current.fontScale
-            Box(Modifier.width((88 * scale).dp), contentAlignment = Alignment.CenterEnd) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(Modifier.widthIn(min = 56.dp), contentAlignment = Alignment.CenterEnd) {
                 when (game.analysisStatus) {
                     AnalysisStatus.COMPLETED -> {
                         val accuracy = game.accuracy?.let { formatGameAccuracy(it) }
                         Text(accuracy ?: "Готово", Modifier.clearAndSetSemantics {
                             contentDescription = accuracy?.let { "Точность: $it" } ?: MISSING_ACCURACY
-                        }, style = MaterialTheme.typography.labelLarge)
+                        }, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
-                    AnalysisStatus.IN_PROGRESS -> Text("Идёт анализ", style = MaterialTheme.typography.labelMedium)
+                    AnalysisStatus.IN_PROGRESS -> Text(
+                        text = "Идёт анализ",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     AnalysisStatus.FAILED, AnalysisStatus.PENDING -> {
                         val failed = game.analysisStatus == AnalysisStatus.FAILED
                         if (onAnalyze != null) TextButton(
@@ -569,7 +715,12 @@ fun GameCard(
                                 stateDescription = if (failed) "Ошибка анализа" else "Ожидает анализа"
                             }, contentPadding = PaddingValues(horizontal = 4.dp)
                         ) { Text(if (failed) "Повторить" else "Разобрать") }
-                        else Text(if (failed) "Ошибка анализа" else "Ожидает анализа", style = MaterialTheme.typography.labelMedium)
+                        else Text(
+                            text = if (failed) "Ошибка анализа" else "Ожидает анализа",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -583,15 +734,7 @@ fun GameCard(
                         leadingIcon = { Icon(Icons.Default.Delete, null) },
                         onClick = {
                             menuOpen = false
-                            pendingDeleteGame = game
-                            deleteJob?.cancel()
-                            deleteJob = coroutineScope?.launch {
-                                delay(4000)
-                                if (pendingDeleteGame != null) {
-                                    onDelete?.invoke()
-                                    pendingDeleteGame = null
-                                }
-                            }
+                            confirmDelete = true
                         }
                     )
                 }
@@ -599,16 +742,106 @@ fun GameCard(
         }
     }
 
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
-            if (maxWidth < (255 * LocalDensity.current.fontScale).dp) {
-                Column { identity(); actions() }
-            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { identity() }
-                actions()
+    if (confirmDelete && onDelete != null && id != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Удалить партию №$id?") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val summaryLine = listOfNotNull(
+                        info.title.removePrefix("vs ").takeIf { it.isNotBlank() },
+                        info.dateLabel.takeIf { it.isNotBlank() },
+                        info.timeControlLabel,
+                        info.outcome.displayName
+                    ).joinToString(" · ")
+                    if (summaryLine.isNotBlank()) {
+                        Text(summaryLine, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Отменить удаление нельзя",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Будут удалены локальная запись партии, её разбор Stockfish, связанные задачи и история попыток.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
+            BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                val stacked = maxWidth < (255 * LocalDensity.current.fontScale).dp
+                if (stacked) {
+                    Column { identity(); actions() }
+                } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { identity() }
+                    actions()
+                }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
 
+@Preview(
+    showBackground = true,
+    widthDp = 320,
+    fontScale = 1.5f,
+    uiMode = Configuration.UI_MODE_NIGHT_YES,
+    name = "GameCard Narrow Dark 1.5x"
+)
+@Composable
+private fun GameCardPreview() {
+    ChessMentorTheme(darkTheme = true) {
+        GameCard(
+            game = Game(
+                id = 1L,
+                userId = 1L,
+                pgnData = "[White \"Hero\"]\n[Black \"VeryLongOpponentNickname\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0",
+                playerColor = ChessColor.WHITE,
+                timeControl = "180+2",
+                playedAt = 1_764_000_000_000L,
+                analysisStatus = AnalysisStatus.COMPLETED,
+                accuracy = 87.4
+            ),
+            showDate = true,
+            onClick = {},
+            onDelete = {}
+        )
+    }
 }

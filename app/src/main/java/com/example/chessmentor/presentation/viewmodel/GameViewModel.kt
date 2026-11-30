@@ -2,12 +2,16 @@
 package com.example.chessmentor.presentation.viewmodel
 
 import android.util.Log
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.chessmentor.data.chesscom.ArchiveGame
+import com.example.chessmentor.data.chesscom.ChessComArchive
 import com.example.chessmentor.di.AppContainer
+import com.example.chessmentor.domain.entity.AnalysisStatus
 import com.example.chessmentor.domain.entity.AnalyzedMove
 import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.domain.entity.Game
@@ -21,12 +25,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+
+/**
+ * Сбойная запись внутри мульти-PGN архива с исходным текстом для восстановления в редакторе.
+ */
+data class BatchFailedRecord(
+    val recordNumber: Int,
+    val summary: String,
+    val rawPgnBlock: String
+)
 
 /**
  * Живой предпросмотр вставленного PGN или выбранного `.pgn`-файла.
@@ -42,7 +57,15 @@ data class PgnImportPreview(
     val batchAutoColorCount: Int = 0,
     val batchDuplicatesCount: Int = 0,
     val truncatedCount: Int = 0,
-    val sourceFileName: String? = null
+    val sourceFileName: String? = null,
+    val batchOffset: Int = 0,
+    val batchWindowCount: Int = 0,
+    val batchRemainingCount: Int = 0,
+    val batchInvalidCount: Int = 0,
+    val batchErrorDetails: List<String> = emptyList(),
+    val batchHasDatedGames: Boolean = false,
+    val duplicateMatchInfo: PgnParser.DuplicateMatchInfo? = null,
+    val batchFailedRecords: List<BatchFailedRecord> = emptyList()
 ) {
     val isBatch: Boolean get() = totalGames > 1
 }
@@ -52,7 +75,9 @@ data class PgnImportPreview(
  */
 class GameViewModel(
     private val container: AppContainer,
-    private val analyzeGame: AnalyzeGameUseCase = container.analyzeGameUseCase
+    private val analyzeGame: AnalyzeGameUseCase = container.analyzeGameUseCase,
+    private val observeGames: (Long) -> Flow<List<Game>> = container::observeUserGames,
+    private val uploadGames: UploadGameUseCase = container.uploadGameUseCase
 ) : ViewModel() {
 
     companion object {
@@ -90,9 +115,20 @@ class GameViewModel(
     var chessUsernameHint = mutableStateOf("")
     var colorAutoDetected = mutableStateOf(false)
     var importPreview = mutableStateOf<PgnImportPreview?>(null)
+    var batchOffset = mutableStateOf(0)
+    val lastBatchErrors = mutableStateListOf<String>()
+    internal val pendingChessComRetry = mutableStateListOf<ArchiveGame>()
+    var chessComPartialSavedCount = mutableStateOf(0)
 
     var message = mutableStateOf("")
-    var isLoading = mutableStateOf(false)
+    var isImporting = mutableStateOf(false)
+    var isAnalyzing = mutableStateOf(false)
+    var isLoadingLibrary = mutableStateOf(false)
+    var libraryRefreshError = mutableStateOf(false)
+    var pendingLibraryRefresh = mutableStateOf(false)
+    val isLoading: State<Boolean> = derivedStateOf {
+        isImporting.value || isAnalyzing.value || isLoadingLibrary.value
+    }
 
     /**
      * Партия, разбор которой инициирован из списка партий: там нужен переход в сводку.
@@ -110,9 +146,12 @@ class GameViewModel(
     private var activeAnalysisGameId: Long? = null
     private var libraryJob: Job? = null
     private var previewJob: Job? = null
+    private var selectGameJob: Job? = null
     private var manualTimeControl = false
     private var lastSourceFileName: String? = null
     private var sessionRestoreStarted = false
+    private var libraryRevision = 0L
+    private var unconfirmedLibraryWrite = false
 
     // ==================== ПУБЛИЧНЫЕ МЕТОДЫ ====================
 
@@ -183,20 +222,48 @@ class GameViewModel(
             chessUsernameHint.value = savedHint ?: user.nickname
         }
         if (previousId != uid || libraryJob?.isActive != true) {
-            libraryJob?.cancel()
-            userGames.clear()
-            if (uid != null) libraryJob = viewModelScope.launch {
-                container.observeUserGames(uid).catch { e ->
-                    message.value = "Ошибка загрузки партий: ${e.message}"
-                }.collect { games ->
-                    userGames.clear()
-                    userGames.addAll(games)
-                }
+            if (previousId != uid) {
+                libraryJob?.cancel()
+                libraryJob = null
+                userGames.clear()
+                libraryRefreshError.value = false
+                pendingLibraryRefresh.value = false
+                unconfirmedLibraryWrite = false
+                libraryRevision = 0L
+            }
+            if (uid != null) {
+                ensureLibraryObserver(uid)
             }
         }
         if (previousId != uid || userGames.isEmpty()) {
             loadUserData()
         }
+    }
+
+    private fun ensureLibraryObserver(userId: Long): Boolean {
+        if (libraryJob?.isActive == true) return false
+        libraryJob = viewModelScope.launch {
+            observeGames(userId)
+                .catch { e ->
+                    libraryRefreshError.value = true
+                    if (unconfirmedLibraryWrite) {
+                        pendingLibraryRefresh.value = true
+                    }
+                    isLoadingLibrary.value = false
+                    message.value = "Ошибка загрузки партий: ${e.message ?: "сбой чтения базы данных"}"
+                    Log.e(TAG, "Error observing user games", e)
+                }
+                .collect { games ->
+                    if (currentUser.value?.id != userId) return@collect
+                    userGames.clear()
+                    userGames.addAll(games)
+                    libraryRevision++
+                    libraryRefreshError.value = false
+                    unconfirmedLibraryWrite = false
+                    pendingLibraryRefresh.value = false
+                }
+        }
+        return true
     }
 
     /**
@@ -232,9 +299,16 @@ class GameViewModel(
         _mistakesByGameId.value = emptyMap()
         closeGameView()
         clearImportForm()
+        dismissPendingChessComRetry()
         chessUsernameHint.value = ""
         message.value = ""
-        isLoading.value = false
+        isImporting.value = false
+        isAnalyzing.value = false
+        isLoadingLibrary.value = false
+        libraryRefreshError.value = false
+        pendingLibraryRefresh.value = false
+        unconfirmedLibraryWrite = false
+        libraryRevision = 0L
     }
 
     internal fun savedChessComSource(userId: Long) = container.sessionRepository.getChessComSource(userId)
@@ -249,45 +323,130 @@ class GameViewModel(
         val known = withContext(Dispatchers.IO) {
             indexSavedGames(container.gameRepository.findByUserId(userId)).mapValues { it.value.id!! }
         }
-        return container.chessComArchive.latest(name, period, known)
+        return container.chessComArchive.latest(
+            user = name,
+            period = period,
+            known = known,
+            limit = ChessComArchive.FULL_MONTH_FETCH_LIMIT
+        )
     }
 
-    internal fun importChessComGames(userId: Long, selection: List<ArchiveGame>) {
-        if (isLoading.value || currentUser.value?.id != userId || selection.isEmpty()) return
-        isLoading.value = true
+    internal fun importChessComGames(
+        userId: Long,
+        selection: List<ArchiveGame>,
+        onImportedToLibrary: () -> Unit = {}
+    ) {
+        if (isImporting.value || currentUser.value?.id != userId || selection.isEmpty()) return
+        isImporting.value = true
         message.value = "Сохраняем выбранные партии…"
+        val startRevision = libraryRevision
+        val priorPartialSaved = if (pendingChessComRetry.isNotEmpty() && selection == pendingChessComRetry.toList()) {
+            chessComPartialSavedCount.value
+        } else {
+            0
+        }
+        pendingChessComRetry.clear()
+        chessComPartialSavedCount.value = 0
+
         viewModelScope.launch {
             var saved = 0
             var duplicates = 0
             var invalid = 0
+            var succeeded = false
+            val remaining = selection.toMutableList()
             try {
                 // Per-side batches use the archive identity, never the unrelated local nickname.
                 for ((side, games) in selection.groupBy { it.side }) {
-                    val result = withContext(Dispatchers.IO) {
-                        container.uploadGameUseCase.executeBatch(UploadGameUseCase.BatchInput(
-                            userId = userId, rawPgnArchive = games.joinToString("\n\n") { it.pgn },
-                            fallbackColor = side, autoDetectColor = false
-                        ))
-                    }
-                    when (result) {
-                        is UploadGameUseCase.BatchResult.Success -> {
-                            saved += result.importedGames.size
-                            duplicates += result.skippedDuplicates
-                            invalid += result.failedCount
+                    for (chunk in games.chunked(UploadGameUseCase.MAX_BATCH_GAMES)) {
+                        val result = withContext(Dispatchers.IO) {
+                            uploadGames.executeBatch(
+                                UploadGameUseCase.BatchInput(
+                                    userId = userId,
+                                    rawPgnArchive = chunk.joinToString("\n\n") { it.pgn },
+                                    fallbackColor = side,
+                                    autoDetectColor = false
+                                )
+                            )
                         }
-                        is UploadGameUseCase.BatchResult.Error -> error(result.message)
+                        when (result) {
+                            is UploadGameUseCase.BatchResult.Success -> {
+                                saved += result.importedGames.size
+                                duplicates += result.skippedDuplicates
+                                invalid += result.failedCount
+                                remaining.removeAll(chunk)
+                            }
+                            is UploadGameUseCase.BatchResult.Error -> error(result.message)
+                        }
                     }
                 }
-                message.value = "Chess.com → библиотека: добавлено $saved, повторов $duplicates, ошибок $invalid."
+                val totalSaved = priorPartialSaved + saved
+                message.value = "Chess.com → библиотека: добавлено $totalSaved, повторов $duplicates, ошибок $invalid."
+                succeeded = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message.value = "Ошибка импорта Chess.com: ${e.localizedMessage}"
+                val totalSaved = priorPartialSaved + saved
+                if (remaining.isNotEmpty()) {
+                    pendingChessComRetry.clear()
+                    pendingChessComRetry.addAll(remaining)
+                    chessComPartialSavedCount.value = totalSaved
+                }
+                message.value = if (totalSaved > 0) {
+                    "Ошибка: Частичный импорт с Chess.com — добавлено $totalSaved, осталось ${remaining.size} (${e.localizedMessage ?: "сбой записи"})."
+                } else {
+                    "Ошибка импорта Chess.com: ${e.localizedMessage ?: "сбой записи"}"
+                }
             } finally {
-                isLoading.value = false
-                if (currentUser.value?.id == userId) loadUserData()
+                isImporting.value = false
+                if (currentUser.value?.id == userId) {
+                    val confirmedCount = priorPartialSaved + saved + duplicates
+                    val alreadyDelivered = confirmedCount > 0 &&
+                        libraryRevision > startRevision &&
+                        !libraryRefreshError.value &&
+                        libraryJob?.isActive == true
+                    if (confirmedCount > 0 && !alreadyDelivered) {
+                        unconfirmedLibraryWrite = true
+                        pendingLibraryRefresh.value = true
+                    }
+                    val refreshed = refreshLibraryDataInternal(userId)
+                    if (!refreshed || libraryRefreshError.value) {
+                        if (confirmedCount > 0) {
+                            unconfirmedLibraryWrite = true
+                            pendingLibraryRefresh.value = true
+                            val savedNotice = priorPartialSaved + saved
+                            if (!message.value.startsWith("Ошибка: Частичный импорт")) {
+                                message.value = if (savedNotice > 0) {
+                                    "Ошибка: Партии сохранены ($savedNotice), но не удалось обновить список библиотеки."
+                                } else {
+                                    "Ошибка: Не удалось обновить список библиотеки."
+                                }
+                            }
+                        }
+                    } else if (succeeded && confirmedCount > 0) {
+                        onImportedToLibrary()
+                    }
+                }
             }
         }
+    }
+
+    fun retryPendingChessComImport(onImportedToLibrary: () -> Unit = {}) {
+        val uid = currentUser.value?.id ?: return
+        val retryList = pendingChessComRetry.toList()
+        if (retryList.isEmpty()) return
+        importChessComGames(uid, retryList, onImportedToLibrary)
+    }
+
+    fun dismissPendingChessComRetry() {
+        pendingChessComRetry.clear()
+        chessComPartialSavedCount.value = 0
+    }
+
+    fun loadFailedBatchRecordForEdit(rawPgnBlock: String) {
+        val trimmed = rawPgnBlock.trim()
+        if (trimmed.isEmpty()) return
+        onPgnInputChanged(trimmed, sourceFileName = null, forceAutoApply = true)
+        message.value = "Загружена проблемная запись — исправьте текст PGN и сохраните её отдельно."
     }
 
     fun clearImportForm() {
@@ -298,7 +457,22 @@ class GameViewModel(
         timeControl.value = ""
         colorAutoDetected.value = false
         importPreview.value = null
+        batchOffset.value = 0
+        lastBatchErrors.clear()
         lastSourceFileName = null
+    }
+
+    fun showNextBatchWindow() {
+        val current = importPreview.value ?: return
+        if (current.batchRemainingCount <= 0) return
+        batchOffset.value += UploadGameUseCase.MAX_BATCH_GAMES
+        schedulePgnPreview(pgnInput.value, lastSourceFileName, debounce = false)
+    }
+
+    fun resetBatchWindow() {
+        if (batchOffset.value == 0) return
+        batchOffset.value = 0
+        schedulePgnPreview(pgnInput.value, lastSourceFileName, debounce = false)
     }
 
     fun setImportTimeControl(value: String) {
@@ -333,6 +507,8 @@ class GameViewModel(
         val wasBlank = pgnInput.value.isBlank()
         pgnInput.value = newPgn
         lastSourceFileName = sourceFileName
+        batchOffset.value = 0
+        lastBatchErrors.clear()
         manualTimeControl = false
         timeControl.value = ""
         if (newPgn.isBlank()) {
@@ -345,7 +521,8 @@ class GameViewModel(
     private fun schedulePgnPreview(
         rawPgn: String,
         sourceFileName: String?,
-        debounce: Boolean
+        debounce: Boolean,
+        extraExistingGames: List<Game> = emptyList()
     ) {
         previewJob?.cancel()
         importPreview.value = null
@@ -353,14 +530,22 @@ class GameViewModel(
         colorAutoDetected.value = false
         val userSnapshot = currentUser.value
         val hintSnapshot = chessUsernameHint.value
-        val existingSnapshot = userGames.toList()
+        val existingSnapshot = (userGames.toList() + extraExistingGames).distinctBy { it.id ?: it.pgnData.hashCode().toLong() }
+        val offsetSnapshot = batchOffset.value
 
         previewJob = viewModelScope.launch {
             if (debounce) {
                 delay(180L)
             }
             val preview = withContext(Dispatchers.Default) {
-                buildPreviewInternal(rawPgn, userSnapshot, hintSnapshot, existingSnapshot, sourceFileName)
+                buildPreviewInternal(
+                    rawPgn = rawPgn,
+                    user = userSnapshot,
+                    usernameHint = hintSnapshot,
+                    existingGames = existingSnapshot,
+                    sourceFileName = sourceFileName,
+                    batchOffset = offsetSnapshot
+                )
             }
             if (preview != null && !preview.isBatch) {
                 preview.autoDetectedColor?.let { detected ->
@@ -390,7 +575,8 @@ class GameViewModel(
         user: User?,
         usernameHint: String,
         existingGames: List<Game>,
-        sourceFileName: String?
+        sourceFileName: String?,
+        batchOffset: Int = 0
     ): PgnImportPreview? {
         val trimmed = rawPgn.trim()
         if (trimmed.isEmpty()) return null
@@ -412,13 +598,15 @@ class GameViewModel(
                     val parsed = res.game
                     val autoColor = PgnParser.detectPlayerColor(parsed.metadata, candidateNames)
                     val dup = existingByFingerprint[parsed.fingerprint]
+                    val matchInfo = dup?.let { PgnParser.classifyDuplicateMatch(it.pgnData, parsed) }
                     PgnImportPreview(
                         totalGames = 1,
                         validGamesCount = 1,
                         singleParsed = parsed,
                         autoDetectedColor = autoColor,
                         duplicateExistingGame = dup,
-                        sourceFileName = sourceFileName
+                        sourceFileName = sourceFileName,
+                        duplicateMatchInfo = matchInfo
                     )
                 }
                 is PgnParser.ParseResult.Failure -> {
@@ -432,33 +620,74 @@ class GameViewModel(
             }
         }
 
-        // Мульти-PGN архив
-        val truncated = (blocks.size - UploadGameUseCase.MAX_BATCH_GAMES).coerceAtLeast(0)
-        val limited = blocks.take(UploadGameUseCase.MAX_BATCH_GAMES)
-        val seenFp = HashSet(existingByFingerprint.keys)
+        // Мульти-PGN архив с поддержкой смещения batchOffset для архивов > 50 партий
+        val safeOffset = batchOffset.coerceIn(0, (blocks.size - 1).coerceAtLeast(0))
+        val limited = blocks.drop(safeOffset).take(UploadGameUseCase.MAX_BATCH_GAMES)
+        val remainingAfter = (blocks.size - (safeOffset + limited.size)).coerceAtLeast(0)
+        val seenByFp = HashMap<String, MutableList<String>>().apply {
+            for (g in existingGames) {
+                val fp = PgnParser.computeFingerprintForStoredPgn(g.pgnData) ?: continue
+                getOrPut(fp) { mutableListOf() }.add(g.pgnData)
+            }
+        }
         var validCount = 0
         var dupCount = 0
         var autoColorCount = 0
+        var invalidCount = 0
+        var hasDatedGames = false
         val samples = mutableListOf<String>()
+        val errorDetails = mutableListOf<String>()
+        val failedRecords = mutableListOf<BatchFailedRecord>()
 
-        for (block in limited) {
-            val res = PgnParser.parseAndValidate(block)
-            if (res is PgnParser.ParseResult.Success) {
-                val g = res.game
-                if (!seenFp.add(g.fingerprint)) {
-                    dupCount++
-                    continue
+        for ((idx, block) in limited.withIndex()) {
+            val globalNumber = safeOffset + idx + 1
+            when (val res = PgnParser.parseAndValidate(block)) {
+                is PgnParser.ParseResult.Success -> {
+                    val g = res.game
+                    val existingForFp = seenByFp[g.fingerprint].orEmpty()
+                    val isDup = existingForFp.any { existingPgn ->
+                        PgnParser.classifyDuplicateMatch(existingPgn, g).kind !=
+                            PgnParser.DuplicateMatchKind.DIFFERENT_CONTEXT
+                    }
+                    if (isDup) {
+                        dupCount++
+                        continue
+                    }
+                    seenByFp.getOrPut(g.fingerprint) { mutableListOf() }.add(g.enrichedPgn)
+                    validCount++
+                    if (g.metadata.playedAtMillis != null) {
+                        hasDatedGames = true
+                    }
+                    if (PgnParser.detectPlayerColor(g.metadata, candidateNames) != null) {
+                        autoColorCount++
+                    }
+                    if (samples.size < 4) {
+                        val w = g.metadata.whiteName ?: "Белые"
+                        val b = g.metadata.blackName ?: "Чёрные"
+                        val resSym = g.metadata.result.displaySymbol()
+                        val ecoPart = g.effectiveEco?.let { " · $it" }.orEmpty()
+                        samples.add("$w – $b ($resSym$ecoPart)")
+                    }
                 }
-                validCount++
-                if (PgnParser.detectPlayerColor(g.metadata, candidateNames) != null) {
-                    autoColorCount++
-                }
-                if (samples.size < 4) {
-                    val w = g.metadata.whiteName ?: "Белые"
-                    val b = g.metadata.blackName ?: "Чёрные"
-                    val resSym = g.metadata.result.displaySymbol()
-                    val ecoPart = g.effectiveEco?.let { " · $it" }.orEmpty()
-                    samples.add("$w – $b ($resSym$ecoPart)")
+                is PgnParser.ParseResult.Failure -> {
+                    invalidCount++
+                    if (errorDetails.size < 20) {
+                        val meta = runCatching { PgnParser.extractMetadata(block) }.getOrNull()
+                        val players = if (meta != null && (meta.whiteName != null || meta.blackName != null)) {
+                            " (${meta.whiteName ?: "?"} – ${meta.blackName ?: "?"})"
+                        } else {
+                            ""
+                        }
+                        val errText = "Запись #$globalNumber$players: ${res.errorMessage}"
+                        errorDetails.add(errText)
+                        failedRecords.add(
+                            BatchFailedRecord(
+                                recordNumber = globalNumber,
+                                summary = errText,
+                                rawPgnBlock = block
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -469,8 +698,15 @@ class GameViewModel(
             batchSampleLines = samples,
             batchAutoColorCount = autoColorCount,
             batchDuplicatesCount = dupCount,
-            truncatedCount = truncated,
-            sourceFileName = sourceFileName
+            truncatedCount = remainingAfter,
+            sourceFileName = sourceFileName,
+            batchOffset = safeOffset,
+            batchWindowCount = limited.size,
+            batchRemainingCount = remainingAfter,
+            batchInvalidCount = invalidCount,
+            batchErrorDetails = errorDetails,
+            batchHasDatedGames = hasDatedGames,
+            batchFailedRecords = failedRecords
         )
     }
 
@@ -479,31 +715,78 @@ class GameViewModel(
      */
     fun loadUserData() {
         val userId = currentUser.value?.id ?: return
-
+        isLoadingLibrary.value = true
         viewModelScope.launch {
-            try {
-                val userFromDb = container.userRepository.findById(userId)
-                if (currentUser.value?.id != userId) return@launch
-                if (userFromDb != null) {
-                    currentUser.value = userFromDb
+            refreshLibraryDataInternal(userId)
+        }
+    }
+
+    /**
+     * Повторить только чтение библиотеки (без повторной записи партий и без запуска движка).
+     */
+    fun refreshLibrary(onRefreshed: () -> Unit = {}) {
+        val userId = currentUser.value?.id ?: return
+        if (isLoadingLibrary.value) return
+        isLoadingLibrary.value = true
+        viewModelScope.launch {
+            val ok = refreshLibraryDataInternal(userId)
+            if (ok && !libraryRefreshError.value) {
+                unconfirmedLibraryWrite = false
+                pendingLibraryRefresh.value = false
+                if (message.value.startsWith("Ошибка загрузки") ||
+                    message.value.contains("не удалось обновить список", ignoreCase = true)
+                ) {
+                    message.value = ""
                 }
-
-                val mistakes = container.mistakeRepository.findByUserId(userId)
-                if (currentUser.value?.id != userId) return@launch
-                _userMistakes.clear()
-                _userMistakes.addAll(mistakes)
-                _mistakesByGameId.value = mistakes.groupBy { it.gameId }
-
-                Log.d(
-                    TAG,
-                    "Loaded ${mistakes.size} mistakes for user $userId"
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message.value = "Ошибка загрузки данных: ${e.message}"
-                Log.e(TAG, "Error loading user data", e)
+                onRefreshed()
             }
+        }
+    }
+
+    private suspend fun refreshLibraryDataInternal(userId: Long): Boolean {
+        isLoadingLibrary.value = true
+        libraryRefreshError.value = false
+        val startedObserver = ensureLibraryObserver(userId)
+        return try {
+            val userFromDb = container.userRepository.findById(userId)
+            if (currentUser.value?.id != userId) return false
+            if (userFromDb != null) {
+                currentUser.value = userFromDb
+            }
+
+            val mistakes = container.mistakeRepository.findByUserId(userId)
+            if (currentUser.value?.id != userId) return false
+            _userMistakes.clear()
+            _userMistakes.addAll(mistakes)
+            _mistakesByGameId.value = mistakes.groupBy { it.gameId }
+
+            if (startedObserver) {
+                yield()
+            }
+            val ok = !libraryRefreshError.value && libraryJob?.isActive == true
+            if (!ok) {
+                libraryRefreshError.value = true
+            } else if (!unconfirmedLibraryWrite) {
+                pendingLibraryRefresh.value = false
+            }
+
+            Log.d(
+                TAG,
+                "Loaded ${mistakes.size} mistakes for user $userId"
+            )
+            ok
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            libraryRefreshError.value = true
+            if (unconfirmedLibraryWrite) {
+                pendingLibraryRefresh.value = true
+            }
+            message.value = "Ошибка загрузки данных: ${e.message}"
+            Log.e(TAG, "Error loading user data", e)
+            false
+        } finally {
+            isLoadingLibrary.value = false
         }
     }
 
@@ -533,8 +816,9 @@ class GameViewModel(
             message.value = "Ошибка: Введите или вставьте PGN партии"
             return
         }
+        if (isImporting.value || isAnalyzing.value) return
 
-        isLoading.value = true
+        isImporting.value = true
         message.value = ""
 
         viewModelScope.launch {
@@ -544,7 +828,7 @@ class GameViewModel(
                     pgnData = pgn,
                     playerColor = color,
                     timeControl = time,
-                    playedAt = System.currentTimeMillis(),
+                    playedAt = null,
                     playerNameHint = hint,
                     allowDuplicate = allowDuplicate
                 )
@@ -558,30 +842,35 @@ class GameViewModel(
                         val gameId = uploadResult.game.id
                         if (gameId == null) {
                             message.value = "Ошибка: Не удалось сохранить партию"
-                            isLoading.value = false
+                            isImporting.value = false
                             return@launch
                         }
 
+                        if (currentUser.value?.id != userId) {
+                            isImporting.value = false
+                            return@launch
+                        }
                         clearImportForm()
+                        isImporting.value = false
                         analyzeGameWithProgress(gameId)
                     }
 
                     is UploadGameUseCase.Result.Duplicate -> {
                         message.value = "Ошибка: Эта партия уже есть в вашей библиотеке"
-                        isLoading.value = false
+                        isImporting.value = false
                     }
 
                     is UploadGameUseCase.Result.Error -> {
                         message.value = "Ошибка: ${uploadResult.message}"
-                        isLoading.value = false
+                        isImporting.value = false
                     }
                 }
             } catch (e: CancellationException) {
-                isLoading.value = false
+                isImporting.value = false
                 throw e
             } catch (e: Exception) {
                 message.value = "Ошибка: ${e.message}"
-                isLoading.value = false
+                isImporting.value = false
                 Log.e(TAG, "Error uploading game", e)
             }
         }
@@ -609,8 +898,9 @@ class GameViewModel(
         val color = selectedColor.value
         val time = timeControl.value.trim().ifEmpty { null }
         val hint = chessUsernameHint.value.trim().ifEmpty { null }
+        if (isImporting.value) return
 
-        isLoading.value = true
+        isImporting.value = true
         message.value = ""
 
         viewModelScope.launch {
@@ -622,13 +912,13 @@ class GameViewModel(
                             pgnData = pgn,
                             playerColor = color,
                             timeControl = time,
-                            playedAt = System.currentTimeMillis(),
+                            playedAt = null,
                             playerNameHint = hint,
                             allowDuplicate = allowDuplicate
                         )
                     )
                 }
-                isLoading.value = false
+                isImporting.value = false
                 when (res) {
                     is UploadGameUseCase.Result.Success -> {
                         clearImportForm()
@@ -644,12 +934,75 @@ class GameViewModel(
                     }
                 }
             } catch (e: CancellationException) {
-                isLoading.value = false
+                isImporting.value = false
                 throw e
             } catch (e: Exception) {
-                isLoading.value = false
+                isImporting.value = false
                 message.value = "Ошибка сохранения: ${e.message}"
                 Log.e(TAG, "Error saving game without analysis", e)
+            }
+        }
+    }
+
+    /**
+     * Обновляет комментарии и варианты у уже существующей партии без создания дубликата
+     * и без повторного запуска Stockfish.
+     */
+    fun updateExistingGamePgnNotes(
+        gameId: Long,
+        onUpdated: () -> Unit = {}
+    ) {
+        val userId = currentUser.value?.id
+        if (userId == null) {
+            message.value = "Ошибка: Необходимо войти в систему"
+            return
+        }
+
+        val pgn = pgnInput.value.trim()
+        if (pgn.isBlank()) {
+            message.value = "Ошибка: Введите или вставьте PGN партии"
+            return
+        }
+        if (isImporting.value) return
+
+        isImporting.value = true
+        message.value = ""
+
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    container.uploadGameUseCase.updateGamePgnNotes(gameId, pgn)
+                }
+                isImporting.value = false
+                when (res) {
+                    is UploadGameUseCase.Result.Success -> {
+                        val updatedGame = res.game
+                        if (selectedGame.value?.id == updatedGame.id) {
+                            selectedGame.value = updatedGame
+                        }
+                        val idx = userGames.indexOfFirst { it.id == updatedGame.id }
+                        if (idx >= 0) {
+                            userGames[idx] = updatedGame
+                        }
+                        clearImportForm()
+                        loadUserData()
+                        message.value = "Заметки и варианты обновлены в партии №$gameId (разбор сохранён)"
+                        onUpdated()
+                    }
+                    is UploadGameUseCase.Result.Duplicate -> {
+                        message.value = "Ошибка: Не удалось обновить партию"
+                    }
+                    is UploadGameUseCase.Result.Error -> {
+                        message.value = "Ошибка: ${res.message}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                isImporting.value = false
+                throw e
+            } catch (e: Exception) {
+                isImporting.value = false
+                message.value = "Ошибка обновления PGN: ${e.message}"
+                Log.e(TAG, "Error updating existing game PGN notes", e)
             }
         }
     }
@@ -676,9 +1029,12 @@ class GameViewModel(
         val fallbackColor = selectedColor.value
         val manualTc = timeControl.value.trim().ifEmpty { null }
         val hint = chessUsernameHint.value.trim().ifEmpty { null }
+        val currentOffset = batchOffset.value
+        if (isImporting.value) return
 
-        isLoading.value = true
+        isImporting.value = true
         message.value = ""
+        lastBatchErrors.clear()
 
         viewModelScope.launch {
             try {
@@ -691,7 +1047,8 @@ class GameViewModel(
                             manualTimeControl = manualTc,
                             playerNameHint = hint,
                             autoDetectColor = true,
-                            skipDuplicates = true
+                            skipDuplicates = true,
+                            startOffset = currentOffset
                         )
                     )
                 }
@@ -699,52 +1056,99 @@ class GameViewModel(
                 when (batchRes) {
                     is UploadGameUseCase.BatchResult.Success -> {
                         val importedCount = batchRes.importedGames.size
+                        lastBatchErrors.clear()
+                        lastBatchErrors.addAll(batchRes.failedDetails)
+
                         if (importedCount == 0) {
-                            isLoading.value = false
-                            message.value = "Все партии из файла (${batchRes.skippedDuplicates}) уже есть в библиотеке"
+                            isImporting.value = false
+                            val rangeText = "${batchRes.startOffset + 1}–${batchRes.startOffset + batchRes.processedCount}"
+                            message.value = when {
+                                batchRes.failedCount > 0 && batchRes.skippedDuplicates == 0 && batchRes.remainingAfterWindow == 0 ->
+                                    "Не удалось загрузить партии в диапазоне $rangeText (с ошибками: ${batchRes.failedCount}). Откройте «Посмотреть ошибки» ниже, чтобы исправить нужную запись."
+                                batchRes.failedCount > 0 && batchRes.remainingAfterWindow == 0 ->
+                                    "Новых корректных партий в диапазоне $rangeText нет (повторов: ${batchRes.skippedDuplicates}, с ошибками: ${batchRes.failedCount}). Откройте «Посмотреть ошибки» ниже, чтобы исправить нужную запись."
+                                batchRes.remainingAfterWindow > 0 ->
+                                    "В записях $rangeText из ${batchRes.totalInArchive} новых партий нет (повторов: ${batchRes.skippedDuplicates}, с ошибками: ${batchRes.failedCount}). Нажмите «Проверить следующие», чтобы перейти к остальным."
+                                else ->
+                                    "Все партии из этого диапазона (${batchRes.skippedDuplicates}) уже есть в библиотеке"
+                            }
+                            if (batchRes.failedCount > 0) {
+                                schedulePgnPreview(rawArchive, lastSourceFileName, debounce = false)
+                            }
                             return@launch
                         }
 
-                        clearImportForm()
+                        if (currentUser.value?.id != userId) {
+                            isImporting.value = false
+                            return@launch
+                        }
+
+                        val hasMoreOrErrors = batchRes.remainingAfterWindow > 0 || batchRes.failedCount > 0
+                        if (!hasMoreOrErrors) {
+                            clearImportForm()
+                        }
                         loadUserData()
 
                         val details = buildList {
-                            add("импортировано: $importedCount")
+                            add("добавлено: $importedCount")
                             if (batchRes.skippedDuplicates > 0) {
-                                add("дубликатов пропущено: ${batchRes.skippedDuplicates}")
+                                add("повторов: ${batchRes.skippedDuplicates}")
                             }
                             if (batchRes.failedCount > 0) {
                                 add("с ошибками: ${batchRes.failedCount}")
                             }
-                            if (batchRes.truncatedCount > 0) {
-                                add("лимит ${UploadGameUseCase.MAX_BATCH_GAMES} за раз")
+                            if (batchRes.remainingAfterWindow > 0) {
+                                add("в файле осталось ещё ${batchRes.remainingAfterWindow}")
                             }
                         }.joinToString(" · ")
 
-                        val newestId = batchRes.importedGames
+                        val newestId = (batchRes.importedGames
+                            .filter { it.playedAt > 0L }
                             .maxByOrNull { it.playedAt }
+                            ?: batchRes.importedGames.firstOrNull())
                             ?.id
 
+                        isImporting.value = false
                         if (analyzeNewest && newestId != null) {
-                            message.value = "Пакет загружен ($details). Запускаем анализ последней партии..."
+                            if (hasMoreOrErrors) {
+                                schedulePgnPreview(
+                                    rawArchive,
+                                    lastSourceFileName,
+                                    debounce = false,
+                                    extraExistingGames = batchRes.importedGames
+                                )
+                            }
+                            message.value = "Пакет загружен ($details). Запускаем разбор партии..."
                             analyzeGameWithProgress(newestId)
                         } else {
-                            isLoading.value = false
-                            message.value = "Готово — $details"
-                            onImportedToLibrary()
+                            message.value = if (hasMoreOrErrors) {
+                                "Частично готово — $details. Подробности доступны в предпросмотре ниже."
+                            } else {
+                                "Готово — $details"
+                            }
+                            if (hasMoreOrErrors) {
+                                schedulePgnPreview(
+                                    rawArchive,
+                                    lastSourceFileName,
+                                    debounce = false,
+                                    extraExistingGames = batchRes.importedGames
+                                )
+                            } else {
+                                onImportedToLibrary()
+                            }
                         }
                     }
 
                     is UploadGameUseCase.BatchResult.Error -> {
-                        isLoading.value = false
+                        isImporting.value = false
                         message.value = "Ошибка: ${batchRes.message}"
                     }
                 }
             } catch (e: CancellationException) {
-                isLoading.value = false
+                isImporting.value = false
                 throw e
             } catch (e: Exception) {
-                isLoading.value = false
+                isImporting.value = false
                 message.value = "Ошибка импорта: ${e.message}"
                 Log.e(TAG, "Error importing PGN batch", e)
             }
@@ -771,7 +1175,7 @@ class GameViewModel(
         }
 
         libraryAnalysisRequestedGameId.value = if (requestedByLibrary) gameId else null
-        isLoading.value = true
+        isAnalyzing.value = true
         _analysisProgress.value = AnalyzeGameUseCase.AnalysisProgress.Starting
         activeAnalysisGameId = gameId
         analysisJob = viewModelScope.launch {
@@ -791,9 +1195,10 @@ class GameViewModel(
                         }
 
                         is AnalyzeGameUseCase.AnalysisProgress.Completed -> {
-                            isLoading.value = false
+                            isAnalyzing.value = false
                             when (val result = progress.result) {
                                 is AnalyzeGameUseCase.Result.Success -> {
+                                    if (currentUser.value?.id != result.game.userId) return@collect
                                     loadUserData()
 
                                     selectGameWithData(
@@ -828,13 +1233,15 @@ class GameViewModel(
                                 }
 
                                 is AnalyzeGameUseCase.Result.Error -> {
+                                    libraryAnalysisRequestedGameId.value = null
                                     message.value = "Ошибка: ${result.message}"
                                 }
                             }
                         }
 
                         is AnalyzeGameUseCase.AnalysisProgress.Failed -> {
-                            isLoading.value = false
+                            isAnalyzing.value = false
+                            libraryAnalysisRequestedGameId.value = null
                             loadUserData()
                             message.value = "Ошибка: ${progress.error}"
                             Log.e(TAG, "Analysis failed: ${progress.error}")
@@ -842,12 +1249,14 @@ class GameViewModel(
                     }
                 }
             } catch (e: CancellationException) {
-                isLoading.value = false
+                isAnalyzing.value = false
+                libraryAnalysisRequestedGameId.value = null
                 _analysisProgress.value = null
                 loadUserData()
                 throw e
             } catch (e: Exception) {
-                isLoading.value = false
+                isAnalyzing.value = false
+                libraryAnalysisRequestedGameId.value = null
                 _analysisProgress.value = AnalyzeGameUseCase.AnalysisProgress.Failed(
                     e.message ?: "Неизвестная ошибка"
                 )
@@ -856,6 +1265,7 @@ class GameViewModel(
             } finally {
                 if (activeAnalysisGameId == gameId) {
                     activeAnalysisGameId = null
+                    isAnalyzing.value = false
                 }
             }
         }
@@ -870,7 +1280,7 @@ class GameViewModel(
         analysisJob?.cancel()
         libraryAnalysisRequestedGameId.value = null
         activeAnalysisGameId = null
-        isLoading.value = false
+        isAnalyzing.value = false
         _analysisProgress.value = null
     }
 
@@ -935,19 +1345,22 @@ class GameViewModel(
      * Выбрать партию для просмотра (из списка игр)
      */
     fun selectGame(game: Game) {
-        viewModelScope.launch {
-            selectedGame.value = game
-            selectedGameMistakes.clear()
-            selectedGameAnalyzedMoves.clear()
-            selectedGameEvaluations.clear()
+        selectGameJob?.cancel()
+        selectedGame.value = game
+        selectedGameMistakes.clear()
+        selectedGameAnalyzedMoves.clear()
+        selectedGameEvaluations.clear()
 
-            val gameId = game.id ?: return@launch
+        val gameId = game.id ?: return
+        selectGameJob = viewModelScope.launch {
             try {
                 val mistakes = container.mistakeRepository.findByGameId(gameId)
+                if (selectedGame.value?.id != gameId) return@launch
                 selectedGameMistakes.clear()
                 selectedGameMistakes.addAll(mistakes.sortedBy { it.moveNumber })
 
                 val analyzedMoves = container.analyzedMoveRepository.findByGameId(gameId)
+                if (selectedGame.value?.id != gameId) return@launch
                 selectedGameAnalyzedMoves.clear()
                 selectedGameAnalyzedMoves.addAll(analyzedMoves.sortedBy { it.moveIndex })
 
@@ -974,6 +1387,7 @@ class GameViewModel(
         analyzedMoves: List<AnalyzedMove>,
         evaluations: List<Int>
     ) {
+        selectGameJob?.cancel()
         selectedGame.value = game
 
         selectedGameMistakes.clear()
@@ -991,6 +1405,7 @@ class GameViewModel(
     fun hasEvaluations(): Boolean = selectedGameEvaluations.isNotEmpty()
 
     fun closeGameView() {
+        selectGameJob?.cancel()
         selectedGame.value = null
         selectedGameMistakes.clear()
         selectedGameAnalyzedMoves.clear()
@@ -1001,12 +1416,17 @@ class GameViewModel(
         if (activeAnalysisGameId == gameId) {
             cancelAnalysis()
         }
+        if (libraryAnalysisRequestedGameId.value == gameId) {
+            libraryAnalysisRequestedGameId.value = null
+        }
         viewModelScope.launch {
             try {
-                container.exerciseRepository.deleteBySourceGameId(gameId)
-                container.analyzedMoveRepository.deleteByGameId(gameId)
-                container.mistakeRepository.deleteByGameId(gameId)
-                container.gameRepository.deleteById(gameId)
+                container.transactionRunner.run {
+                    container.exerciseRepository.deleteBySourceGameId(gameId)
+                    container.analyzedMoveRepository.deleteByGameId(gameId)
+                    container.mistakeRepository.deleteByGameId(gameId)
+                    container.gameRepository.deleteById(gameId)
+                }
 
                 _userMistakes.removeAll { it.gameId == gameId }
                 _mistakesByGameId.value = _userMistakes.groupBy { it.gameId }
@@ -1022,6 +1442,68 @@ class GameViewModel(
             } catch (e: Exception) {
                 message.value = "Ошибка удаления: ${e.message}"
                 Log.e(TAG, "Error deleting game", e)
+            }
+        }
+    }
+
+    /**
+     * Исправляет сторону игрока (`playerColor`) у уже сохранённой партии.
+     * Если партия ранее была проанализирована, прежние оценки, ошибки и персональные
+     * задачи этой партии транзакционно сбрасываются, чтобы анализ не оставался приписанным
+     * ходам соперника. Идентификатор партии, ходы, имена и исход белых/чёрных сохраняются.
+     */
+    fun changeGamePlayerColor(gameId: Long, newColor: ChessColor) {
+        if (activeAnalysisGameId == gameId) {
+            cancelAnalysis()
+        }
+        viewModelScope.launch {
+            try {
+                val updated = container.transactionRunner.run {
+                    val current = container.gameRepository.findById(gameId)
+                        ?: return@run null
+                    if (current.playerColor == newColor) return@run current
+
+                    val hadAnalysisArtifacts = current.analysisStatus != AnalysisStatus.PENDING ||
+                        current.analyzedAt != null ||
+                        current.evaluationsJson != null ||
+                        current.totalMistakes > 0
+                    if (hadAnalysisArtifacts) {
+                        container.exerciseRepository.deleteBySourceGameId(gameId)
+                        container.analyzedMoveRepository.deleteByGameId(gameId)
+                        container.mistakeRepository.deleteByGameId(gameId)
+                    }
+
+                    val nextGame = if (hadAnalysisArtifacts) {
+                        current.copy(
+                            playerColor = newColor,
+                            analysisStatus = AnalysisStatus.PENDING,
+                            analyzedAt = null,
+                            accuracy = null,
+                            averageEvaluationLoss = null,
+                            totalMistakes = 0,
+                            blundersCount = 0,
+                            mistakesCount = 0,
+                            inaccuraciesCount = 0,
+                            evaluationsJson = null
+                        )
+                    } else {
+                        current.copy(playerColor = newColor)
+                    }
+                    container.gameRepository.update(nextGame)
+                    nextGame
+                } ?: return@launch
+
+                _userMistakes.removeAll { it.gameId == gameId }
+                _mistakesByGameId.value = _userMistakes.groupBy { it.gameId }
+                if (selectedGame.value?.id == gameId) {
+                    selectGame(updated)
+                }
+                message.value = "Ваша сторона обновлена: ${newColor.getDisplayName()}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Ошибка обновления стороны: ${e.message}"
+                Log.e(TAG, "Error changing player color", e)
             }
         }
     }

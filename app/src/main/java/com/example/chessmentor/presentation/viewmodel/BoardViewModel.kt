@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.domain.analysis.GameMoveClassifier
 import com.example.chessmentor.domain.analysis.GameReviewHelper
+import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.entity.AnalyzedMove
 import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.domain.entity.Game
@@ -18,13 +19,13 @@ import com.example.chessmentor.domain.entity.Mistake
 import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.opening.OpeningDatabase
 import com.example.chessmentor.domain.pgn.PgnParser
+import com.example.chessmentor.domain.repository.ExerciseRepository
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.example.chessmentor.presentation.ui.components.SoundManager
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
-import com.github.bhlangonijr.chesslib.move.MoveList
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +51,13 @@ data class RetryMistakeUiState(
     val isCheckingEngine: Boolean = false,
     val isSolved: Boolean = false,
     val attemptsCount: Int = 0,
-    val feedback: String
+    val feedback: String,
+    val answerRevealedBeforeRetry: Boolean = false,
+    val isSavingRepetition: Boolean = false,
+    val savedRepetitionMessage: String? = null,
+    val savedExerciseId: Long? = null,
+    val playedMistakeNotation: String? = if (isPlayerMistake) playedSan else null,
+    val skillProfile: GameReviewHelper.RetrySkillProfile? = null
 )
 
 /**
@@ -71,11 +78,9 @@ data class EngineLineUiState(
 class BoardViewModel : ViewModel() {
     companion object {
         private const val TAG = "BoardViewModel"
-        private const val REVIEW_ENGINE_DEPTH = 13
-        private const val RETRY_EQUIV_CHECK_DEPTH = 10
-        private const val MAX_PV_PLIES = 7
-        private val MOVE_NO_PREFIX = Regex("""^\d+\.+(.*)$""")
-        private val PURE_MOVE_NO = Regex("""^\d+\.+$""")
+        private const val REVIEW_ENGINE_DEPTH = EngineAnalysisProfile.INTERACTIVE_ANALYSIS_DEPTH
+        private const val RETRY_EQUIV_CHECK_DEPTH = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+        private const val MAX_PV_PLIES = EngineAnalysisProfile.MAX_PV_PLIES
     }
 
     val board = mutableStateOf(Board())
@@ -119,6 +124,13 @@ class BoardViewModel : ViewModel() {
     private var engineJob: Job? = null
     private var retryCheckJob: Job? = null
     private var cachedEngine: ChessEngine? = null
+    private var pendingJumpGameId: Long? = null
+    private var pendingJumpMoveIndex: Int? = null
+
+    fun scheduleJumpToMove(gameId: Long, moveIndex: Int) {
+        pendingJumpGameId = gameId
+        pendingJumpMoveIndex = moveIndex
+    }
 
     var soundManager: SoundManager? = null
 
@@ -170,7 +182,7 @@ class BoardViewModel : ViewModel() {
             firstMoveIsWhite = initialBoard.sideToMove == Side.WHITE
 
             val halfMoves = if (normalized != null) {
-                parsePgnInMemory(normalized)
+                ChessMoveUtils.parseMovesInMemory(normalized)
             } else {
                 emptyList()
             }
@@ -183,8 +195,17 @@ class BoardViewModel : ViewModel() {
 
             loadMoves(halfMoves)
             loadEvaluations(gameEvaluations, game)
-            if (previousIndex >= 0) {
-                goToMove(previousIndex)
+            val scheduledJump = if (pendingJumpGameId != null && pendingJumpGameId == game.id) {
+                pendingJumpMoveIndex?.also {
+                    pendingJumpGameId = null
+                    pendingJumpMoveIndex = null
+                }
+            } else {
+                null
+            }
+            val targetIndex = scheduledJump ?: previousIndex
+            if (targetIndex >= 0) {
+                goToMove(targetIndex)
             } else {
                 goToStart()
             }
@@ -233,47 +254,6 @@ class BoardViewModel : ViewModel() {
         currentMoveIndex.intValue = -1
         lastMove.value = null
         highlightedSquares.value = emptySet()
-    }
-
-    /**
-     * Быстрый разбор ходов PGN полностью в памяти (без создания временных файлов на диске).
-     */
-    private fun parsePgnInMemory(normalized: ChessMoveUtils.NormalizedPgn): List<Move> {
-        if (normalized.movesText.isEmpty()) return emptyList()
-
-        // 1. Быстрый путь через MoveList.loadFromSan
-        val fastParsed = runCatching {
-            val moveList = if (normalized.startFen != null) {
-                MoveList(normalized.startFen)
-            } else {
-                MoveList()
-            }
-            moveList.loadFromSan(normalized.movesText)
-            moveList.toList()
-        }.getOrNull()
-
-        if (!fastParsed.isNullOrEmpty()) {
-            return fastParsed
-        }
-
-        // 2. Пошаговый резервный разбор каждого SAN/UCI-токена
-        return runCatching {
-            val sim = createInitialBoard()
-            val result = ArrayList<Move>()
-            for (raw in normalized.movesText.split(' ')) {
-                val t = raw.trim()
-                if (t.isEmpty() || PURE_MOVE_NO.matches(t)) continue
-                val token = MOVE_NO_PREFIX.matchEntire(t)?.groupValues?.get(1)?.trim() ?: t
-                if (token.isEmpty() || token in setOf("1-0", "0-1", "1/2-1/2", "*")) continue
-                val m = ChessMoveUtils.sanOrUciToMove(token, sim.fen) ?: break
-                if (!ChessMoveUtils.isStrictlyLegal(sim, m) || !sim.doMove(m)) break
-                result.add(m)
-            }
-            result
-        }.getOrElse { e ->
-            Log.e(TAG, "Failed in-memory PGN parsing for review board", e)
-            emptyList()
-        }
     }
 
     private fun loadMoves(halfMoves: List<Move>) {
@@ -449,74 +429,147 @@ class BoardViewModel : ViewModel() {
 
     // ==================== ИНТЕРАКТИВНЫЙ РЕЖИМ «ИСПРАВИТЬ ОШИБКУ» ====================
 
-    fun canRetryCurrentMove(): Boolean {
-        if (isInVariation() || isInRetryMode()) return false
-        val idx = currentMoveIndex.intValue
-        if (idx < 0 || idx >= moves.size) return false
-        val mistake = getCurrentMistake()
-        if (mistake != null && mistake.bestMove.isNotBlank() && mistake.bestMove != mistake.userMove) {
-            return true
-        }
-        val analyzed = getCurrentAnalyzedMove()
-        return analyzed != null &&
-            analyzed.isMistake() &&
-            !analyzed.bestMove.isNullOrBlank() &&
-            analyzed.bestMove != analyzed.san
+    private fun resolveRetrySetupForCurrentMove(
+        idx: Int = currentMoveIndex.intValue
+    ): GameReviewHelper.RetryChallengeSetup? {
+        if (idx < 0 || idx >= moves.size) return null
+        return GameReviewHelper.resolveRetryChallengeSetup(
+            targetMoveIndex = idx,
+            playerColor = playerColor,
+            fenBeforeMove = getFenBeforeMove(idx),
+            fenAfterMove = fensAfterPly.getOrNull(idx),
+            playedSan = sanMoves.getOrElse(idx) { "" },
+            analyzedMoves = analyzedMoves,
+            mistakes = mistakes,
+            sanMoves = sanMoves,
+            firstMoveIsWhite = firstMoveIsWhite,
+            startMoveNumber = startMoveNumber
+        )
     }
 
-    fun startRetryCurrentMove() {
+    fun canRetryCurrentMove(): Boolean {
+        if (isInVariation() || isInRetryMode()) return false
+        return resolveRetrySetupForCurrentMove() != null
+    }
+
+    fun startRetryCurrentMove(answerWasRevealed: Boolean = false) {
         val idx = currentMoveIndex.intValue
-        if (idx < 0 || idx >= moves.size) return
-
-        val mistake = getCurrentMistake()
-        val analyzed = getCurrentAnalyzedMove()
-        val rawBest = mistake?.bestMove?.takeIf { it.isNotBlank() }
-            ?: analyzed?.bestMove?.takeIf { it.isNotBlank() }
-            ?: return
-
-        val fenBefore = getFenBeforeMove(idx)
-        val bestUci = ChessMoveUtils.sanOrUciToUci(rawBest, fenBefore) ?: return
-        val bestSan = ChessMoveUtils.uciToSan(bestUci, fenBefore)
-
-        val isWhite = if (firstMoveIsWhite) idx % 2 == 0 else idx % 2 != 0
-        val moverColor = analyzed?.color ?: mistake?.color ?: if (isWhite) ChessColor.WHITE else ChessColor.BLACK
-        val moveNo = analyzed?.moveNumber ?: mistake?.moveNumber
-            ?: (startMoveNumber + ((idx + if (firstMoveIsWhite) 0 else 1) / 2))
-        val playedSan = sanMoves.getOrElse(idx) { analyzed?.san ?: mistake?.userMove.orEmpty() }
-        val isPlayer = moverColor == playerColor
+        val setup = resolveRetrySetupForCurrentMove(idx) ?: return
 
         cancelEngineJobs()
         engineLineState.value = null
         variationSteps.clear()
         variationAnchorIndex.intValue = -1
 
-        // Откатываем доску на позицию ДО ошибки и подсвечиваем предшествующий ход соперника
-        board.value = boardFromFen(fenBefore)
-        lastMove.value = lastMovesByPly.getOrNull(idx - 1)
+        board.value = boardFromFen(setup.fenToPlay)
+        lastMove.value = if (setup.isPlayerMistake) {
+            lastMovesByPly.getOrNull(idx - 1)
+        } else {
+            lastMovesByPly.getOrNull(idx)
+        }
         highlightedSquares.value = emptySet()
 
-        val prompt = if (isPlayer) {
-            "В партии вы сыграли $playedSan. Найдите сильнейший ход за ${if (moverColor == ChessColor.WHITE) "белых" else "чёрных"}!"
+        val sideText = if (playerColor == ChessColor.WHITE) "белых" else "чёрных"
+        val prompt = if (setup.isPlayerMistake) {
+            "В партии вы сыграли ${setup.playedSan}. Найдите сильнейший ход за $sideText!"
         } else {
-            "Соперник ошибся ходом $playedSan. Найдите лучший ход за ${if (moverColor == ChessColor.WHITE) "белых" else "чёрных"}!"
+            "Соперник ошибся ходом ${setup.playedSan}. Найдите лучший ответ за $sideText!"
         }
+
+        val analyzed = analyzedMoves.firstOrNull { it.moveIndex == idx }
+        val currentMistake = mistakes.firstOrNull {
+            it.moveNumber == setup.moveNumber && it.color == setup.moverColor
+        }
+        val evalAfterOpponent = if (!setup.isPlayerMistake) {
+            evaluations.getOrNull(idx + 1)
+        } else {
+            null
+        }
+        val skillProfile = GameReviewHelper.resolveRetrySkillProfile(
+            mistake = currentMistake,
+            analyzedMove = analyzed,
+            moveNumber = setup.moveNumber,
+            isPlayerMistake = setup.isPlayerMistake,
+            evalWhiteAfterOpponentMistake = evalAfterOpponent,
+            playerColor = playerColor,
+            fenToPlay = setup.fenToPlay,
+            expectedBestUci = setup.expectedBestUci
+        )
 
         retryState.value = RetryMistakeUiState(
             targetMoveIndex = idx,
-            moveNumber = moveNo,
-            moverColor = moverColor,
-            isPlayerMistake = isPlayer,
-            fenBefore = fenBefore,
-            playedSan = playedSan,
-            expectedBestRaw = rawBest,
-            expectedBestSan = bestSan,
-            feedback = prompt
+            moveNumber = setup.moveNumber,
+            moverColor = setup.moverColor,
+            isPlayerMistake = setup.isPlayerMistake,
+            fenBefore = setup.fenToPlay,
+            playedSan = setup.playedSan,
+            expectedBestRaw = setup.expectedBestUci,
+            expectedBestSan = setup.expectedBestSan,
+            feedback = prompt,
+            answerRevealedBeforeRetry = answerWasRevealed,
+            playedMistakeNotation = setup.playedMistakeNotation,
+            skillProfile = skillProfile
         )
+    }
+
+    fun saveSolvedRetryToRepetition(
+        userId: Long,
+        exerciseRepository: ExerciseRepository
+    ) {
+        val state = retryState.value ?: return
+        if (!state.isSolved || state.isSavingRepetition || state.savedRepetitionMessage != null) return
+        val targetIdx = state.targetMoveIndex
+        val analyzed = analyzedMoves.firstOrNull { it.moveIndex == targetIdx }
+        val mistake = mistakes.firstOrNull { it.moveNumber == state.moveNumber && it.color == state.moverColor }
+        val gameId = currentGame?.id
+
+        retryState.value = state.copy(isSavingRepetition = true)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    GameReviewHelper.saveRetryPositionToRepetition(
+                        userId = userId,
+                        gameId = gameId,
+                        moveNumber = state.moveNumber,
+                        fenBefore = state.fenBefore,
+                        expectedBestRaw = state.expectedBestRaw,
+                        hintLevel = state.hintLevel,
+                        answerRevealedBeforeRetry = state.answerRevealedBeforeRetry,
+                        attemptsCount = state.attemptsCount,
+                        isPlayerMistake = state.isPlayerMistake,
+                        analyzedMove = analyzed,
+                        mistake = mistake,
+                        exerciseRepository = exerciseRepository
+                    )
+                }.getOrNull()
+            }
+            val current = retryState.value ?: return@launch
+            if (current.targetMoveIndex != targetIdx) return@launch
+            retryState.value = if (result != null) {
+                val note = if (result.recordedAssistedAttempt) {
+                    "Сохранено к повторению (с учётом подсказки — скоро вернётся)"
+                } else if (result.createdNew) {
+                    "Позиция сохранена в личный тренажёр к повторению"
+                } else {
+                    "Позиция уже есть в вашем списке повторения"
+                }
+                current.copy(
+                    isSavingRepetition = false,
+                    savedRepetitionMessage = note,
+                    savedExerciseId = result.exercise.id
+                )
+            } else {
+                current.copy(
+                    isSavingRepetition = false,
+                    savedRepetitionMessage = "Не удалось сохранить позицию"
+                )
+            }
+        }
     }
 
     fun requestRetryHint() {
         val state = retryState.value ?: return
-        if (state.isSolved) return
+        if (state.isSolved || state.isCheckingEngine) return
         val nextLevel = (state.hintLevel + 1).coerceAtMost(2)
         val hint = GameReviewHelper.buildRetryHint(
             fenBefore = state.fenBefore,
@@ -553,7 +606,7 @@ class BoardViewModel : ViewModel() {
             fenBefore = state.fenBefore,
             attemptedNotation = attemptedUci,
             expectedBestNotation = state.expectedBestRaw,
-            playedMistakeNotation = state.playedSan
+            playedMistakeNotation = state.playedMistakeNotation
         )
 
         val nextAttempts = state.attemptsCount + 1
@@ -604,6 +657,8 @@ class BoardViewModel : ViewModel() {
         return eval.verdict
     }
 
+    private enum class EngineEquivVerdict { EQUIVALENT, NOT_EQUIVALENT, UNAVAILABLE }
+
     private fun checkEquivalentRetryMoveWithEngine(
         state: RetryMistakeUiState,
         eval: GameReviewHelper.RetryEvaluation,
@@ -637,53 +692,71 @@ class BoardViewModel : ViewModel() {
 
         retryState.value = state.copy(
             isCheckingEngine = true,
-            attemptsCount = nextAttempts,
             feedback = "Проверяем ход ${eval.attemptedSan} движком Stockfish..."
         )
 
         retryCheckJob?.cancel()
         retryCheckJob = viewModelScope.launch {
             try {
-                val equivalent = withContext(Dispatchers.IO) {
-                    if (!engine.init()) return@withContext false
+                val verdict = withContext(Dispatchers.IO) {
+                    if (!engine.init()) return@withContext EngineEquivVerdict.UNAVAILABLE
                     val oppAfterAttempt = engine.getBestMoveWithLine(fenAfterAttempt, RETRY_EQUIV_CHECK_DEPTH)
-                        ?: return@withContext false
+                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
                     val oppAfterBest = engine.getBestMoveWithLine(fenAfterBest, RETRY_EQUIV_CHECK_DEPTH)
-                        ?: return@withContext false
+                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
                     val moverScoreAttempt = -oppAfterAttempt.score
                     val moverScoreBest = -oppAfterBest.score
-                    (moverScoreBest - moverScoreAttempt) <= GameReviewHelper.EQUIVALENT_BEST_TOLERANCE_CP
+                    if (GameReviewHelper.areEngineScoresEquivalent(moverScoreBest, moverScoreAttempt)) {
+                        EngineEquivVerdict.EQUIVALENT
+                    } else {
+                        EngineEquivVerdict.NOT_EQUIVALENT
+                    }
                 }
 
                 val current = retryState.value ?: return@launch
                 if (current.targetMoveIndex != state.targetMoveIndex) return@launch
 
-                if (equivalent) {
-                    board.value = boardAttempt
-                    lastMove.value = attemptMove.from to attemptMove.to
-                    highlightedSquares.value = emptySet()
-                    retryState.value = current.copy(
-                        isSolved = true,
-                        isCheckingEngine = false,
-                        hintArrowUci = null,
-                        feedback = "Засчитано! ${eval.attemptedSan} не уступает ходу движка (${eval.expectedBestSan})."
-                    )
-                } else {
-                    board.value = boardFromFen(state.fenBefore)
-                    retryState.value = current.copy(
-                        isCheckingEngine = false,
-                        feedback = "${eval.message}"
-                    )
+                when (verdict) {
+                    EngineEquivVerdict.EQUIVALENT -> {
+                        board.value = boardAttempt
+                        lastMove.value = attemptMove.from to attemptMove.to
+                        highlightedSquares.value = emptySet()
+                        retryState.value = current.copy(
+                            isSolved = true,
+                            isCheckingEngine = false,
+                            hintArrowUci = null,
+                            attemptsCount = nextAttempts,
+                            feedback = "Засчитано! ${eval.attemptedSan} не уступает ходу движка (${eval.expectedBestSan})."
+                        )
+                    }
+
+                    EngineEquivVerdict.NOT_EQUIVALENT -> {
+                        board.value = boardFromFen(state.fenBefore)
+                        retryState.value = current.copy(
+                            isCheckingEngine = false,
+                            attemptsCount = nextAttempts,
+                            feedback = "${eval.message}"
+                        )
+                    }
+
+                    EngineEquivVerdict.UNAVAILABLE -> {
+                        board.value = boardFromFen(state.fenBefore)
+                        retryState.value = current.copy(
+                            isCheckingEngine = false,
+                            feedback = "Не удалось проверить ход движком Stockfish — попытка не засчитана"
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Equivalent retry check failed", e)
                 val current = retryState.value ?: return@launch
+                if (current.targetMoveIndex != state.targetMoveIndex) return@launch
                 board.value = boardFromFen(state.fenBefore)
                 retryState.value = current.copy(
                     isCheckingEngine = false,
-                    feedback = "${eval.message}"
+                    feedback = "Не удалось проверить ход движком Stockfish — попытка не засчитана"
                 )
             }
         }
@@ -723,7 +796,8 @@ class BoardViewModel : ViewModel() {
 
         // Если мы на главной линии и игрок сделал ровно следующий ход партии — идём по партии
         if (!isInVariation()) {
-            val nextIdx = currentMoveIndex.intValue + 1
+            val isAltBefore = engineLineState.value?.isAlternativeBeforeMove == true && currentMoveIndex.intValue >= 0
+            val nextIdx = if (isAltBefore) currentMoveIndex.intValue else currentMoveIndex.intValue + 1
             if (nextIdx in moves.indices) {
                 val gameNextUci = ChessMoveUtils.moveToUci(moves[nextIdx])
                 if (gameNextUci.equals(moveUci, ignoreCase = true)) {
@@ -731,7 +805,7 @@ class BoardViewModel : ViewModel() {
                     return true
                 }
             }
-            variationAnchorIndex.intValue = currentMoveIndex.intValue
+            variationAnchorIndex.intValue = if (isAltBefore) currentMoveIndex.intValue - 1 else currentMoveIndex.intValue
         }
 
         val step = GameReviewHelper.buildVariationSteps(
@@ -836,7 +910,8 @@ class BoardViewModel : ViewModel() {
     }
 
     /**
-     * Запрашивает у Stockfish сильнейшую линию ДО сыгранной ошибки (объясняя, почему лучший ход работает).
+     * Запрашивает у Stockfish сильнейшую линию ДО сыгранной ошибки (объясняя, почему лучший ход работает)
+     * и переводит доску в пред-ошибочную позицию, чтобы стрелка и линия точно соответствовали фигурам.
      */
     fun analyzeBestAlternativeForCurrentMove(engine: ChessEngine, isEngineBusy: Boolean = false) {
         cachedEngine = engine
@@ -844,18 +919,47 @@ class BoardViewModel : ViewModel() {
         val analyzeBefore = !isInVariation() && idx >= 0 &&
             (getCurrentMistake() != null || getCurrentAnalyzedMove()?.isMistake() == true)
         val targetFen = if (analyzeBefore) getFenBeforeMove(idx) else board.value.fen
+        if (analyzeBefore && !isEngineBusy) {
+            clearInteractiveOverlays()
+            board.value = boardFromFen(targetFen)
+            lastMove.value = lastMovesByPly.getOrNull(idx - 1)
+            highlightedSquares.value = emptySet()
+        }
         requestEngineAnalysis(
             engine = engine,
             fen = targetFen,
-            isAlternativeBeforeMove = analyzeBefore,
+            isAlternativeBeforeMove = analyzeBefore && !isEngineBusy,
+            isEngineBusy = isEngineBusy
+        )
+    }
+
+    /**
+     * Запрашивает у Stockfish сильнейшую линию для текущей позиции на доске
+     * (например, для просмотра опровержения после ответа на ошибку соперника).
+     */
+    fun analyzeCurrentPosition(engine: ChessEngine, isEngineBusy: Boolean = false) {
+        cachedEngine = engine
+        requestEngineAnalysis(
+            engine = engine,
+            fen = board.value.fen,
+            isAlternativeBeforeMove = false,
             isEngineBusy = isEngineBusy
         )
     }
 
     fun dismissEngineLine() {
+        val wasAltBefore = engineLineState.value?.isAlternativeBeforeMove == true
         engineJob?.cancel()
         isLiveEngineEnabled.value = false
         engineLineState.value = null
+        if (wasAltBefore && !isInVariation() && !isInRetryMode()) {
+            val idx = currentMoveIndex.intValue
+            if (idx in fensAfterPly.indices) {
+                board.value = boardFromFen(fensAfterPly[idx])
+                lastMove.value = lastMovesByPly.getOrNull(idx)
+                updateHighlights()
+            }
+        }
     }
 
     private fun onBoardPositionChanged() {
@@ -951,17 +1055,29 @@ class BoardViewModel : ViewModel() {
                         pvFormatted = GameReviewHelper.formatVariationLine(steps)
                     )
                 }
+                if (!isRequestStillCurrent(fen, isAlternativeBeforeMove)) return@launch
                 engineLineState.value = computed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Live review engine analysis failed", e)
+                if (!isRequestStillCurrent(fen, isAlternativeBeforeMove)) return@launch
                 engineLineState.value = EngineLineUiState(
                     isLoading = false,
                     analyzedFen = fen,
                     errorMessage = "Ошибка анализа позиции"
                 )
             }
+        }
+    }
+
+    private fun isRequestStillCurrent(fen: String, isAlternativeBeforeMove: Boolean): Boolean {
+        if (isInRetryMode()) return false
+        return if (isAlternativeBeforeMove) {
+            !isInVariation() && currentMoveIndex.intValue >= 0 &&
+                getFenBeforeMove(currentMoveIndex.intValue) == fen
+        } else {
+            board.value.fen == fen
         }
     }
 
@@ -982,7 +1098,8 @@ class BoardViewModel : ViewModel() {
         }
         val retry = retryState.value
         if (retry != null && !retry.isSolved) {
-            return evaluations.getOrElse(retry.targetMoveIndex) { 0 }
+            val evalIdx = if (retry.isPlayerMistake) retry.targetMoveIndex else retry.targetMoveIndex + 1
+            return evaluations.getOrElse(evalIdx) { 0 }
         }
         return evaluations.getOrElse(currentMoveIndex.intValue + 1) { 0 }
     }
@@ -1177,6 +1294,18 @@ class BoardViewModel : ViewModel() {
     fun getPlayerColor(): ChessColor = playerColor
 
     fun getTotalMoves(): Int = moves.size
+
+    /**
+     * Возвращает чистый снимок доски и пары клеток последнего хода для индекса [moveIndex]
+     * без изменения текущего состояния просмотра в [BoardViewModel].
+     */
+    fun getBoardSnapshotAtMove(moveIndex: Int): Pair<Board, Pair<Square, Square>?> {
+        if (fensAfterPly.isEmpty() || moveIndex < 0) {
+            return boardFromFen(initialFen) to null
+        }
+        val clamped = moveIndex.coerceAtMost(fensAfterPly.lastIndex)
+        return boardFromFen(fensAfterPly[clamped]) to lastMovesByPly.getOrNull(clamped)
+    }
 
     fun isCurrentMovePlayerMove(): Boolean {
         val idx = currentMoveIndex.intValue

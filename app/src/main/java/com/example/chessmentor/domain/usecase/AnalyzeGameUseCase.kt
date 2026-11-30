@@ -22,6 +22,7 @@ import com.example.chessmentor.domain.repository.AnalyzedMoveRepository
 import com.example.chessmentor.domain.repository.EngineSettingsRepository
 import com.example.chessmentor.domain.repository.GameRepository
 import com.example.chessmentor.domain.repository.MistakeRepository
+import com.example.chessmentor.domain.repository.TransactionRunner
 import com.example.chessmentor.domain.repository.UserRepository
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
@@ -29,9 +30,6 @@ import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.move.Move
-import com.github.bhlangonijr.chesslib.move.MoveList
-import com.github.bhlangonijr.chesslib.pgn.PgnHolder
-import java.io.File
 import java.util.Collections
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
@@ -53,7 +51,8 @@ class AnalyzeGameUseCase(
     private val analyzedMoveRepository: AnalyzedMoveRepository,
     private val userRepository: UserRepository,
     private val chessEngine: ChessEngine,
-    private val engineSettingsRepository: EngineSettingsRepository
+    private val engineSettingsRepository: EngineSettingsRepository,
+    private val transactionRunner: TransactionRunner? = null
 ) {
     companion object {
         private const val TAG = "AnalyzeGameUseCase"
@@ -127,6 +126,8 @@ class AnalyzeGameUseCase(
         )
 
         var gameInProgress: Game? = null
+        var originalStatus = AnalysisStatus.PENDING
+        var clearedOldArtifacts = false
         var acquiredSlot = false
 
         try {
@@ -162,6 +163,7 @@ class AnalyzeGameUseCase(
                 return@flow
             }
 
+            originalStatus = game.analysisStatus
             gameInProgress = game.startAnalysis()
             gameRepository.update(gameInProgress)
 
@@ -170,8 +172,12 @@ class AnalyzeGameUseCase(
             }
 
             if (!engineReady) {
-                val failedGame = gameInProgress.failAnalysis()
-                gameRepository.update(failedGame)
+                val restoredGame = if (!clearedOldArtifacts && originalStatus == AnalysisStatus.COMPLETED) {
+                    gameInProgress.copy(analysisStatus = AnalysisStatus.COMPLETED)
+                } else {
+                    gameInProgress.failAnalysis()
+                }
+                gameRepository.update(restoredGame)
                 gameInProgress = null
                 emit(AnalysisProgress.Failed("Не удалось запустить шахматный движок (проверьте интернет для первой загрузки сети NNUE)"))
                 return@flow
@@ -221,29 +227,8 @@ class AnalyzeGameUseCase(
 
             val data = analysisResult ?: throw IllegalStateException("Анализ не вернул результат")
 
-            // Очищаем возможные старые записи при повторном анализе
-            analyzedMoveRepository.deleteByGameId(gameId)
-            mistakeRepository.deleteByGameId(gameId)
-
-            val savedMoves = analyzedMoveRepository.saveAll(data.analyzedMoves)
-
-            // Ошибки и персональная статистика Game считаются СТРОГО по ходам игрока
-            val playerMistakes = savedMoves
-                .filter { it.color == game.playerColor && it.isMistake() }
-                .mapNotNull { move ->
-                    val fenBefore = data.fenPositions[move.moveIndex].orEmpty()
-                    val bestMoveUci = data.bestMovesUci[move.moveIndex].orEmpty()
-                    val semantic = data.semanticByMoveIndex[move.moveIndex]
-                    move.toMistake(
-                        themeId = detectThemeId(move, fenBefore, bestMoveUci, semantic),
-                        fenBefore = fenBefore
-                    )
-                }
-
-            val savedMistakes = mistakeRepository.saveAll(playerMistakes)
-
-            val playerSummary = GameMoveClassifier.summarizeSide(savedMoves, game.playerColor)
-            val opponentSummary = GameMoveClassifier.summarizeSide(savedMoves, game.playerColor.opposite())
+            val playerSummary = GameMoveClassifier.summarizeSide(data.analyzedMoves, game.playerColor)
+            val opponentSummary = GameMoveClassifier.summarizeSide(data.analyzedMoves, game.playerColor.opposite())
 
             val blunders = playerSummary.blunders
             val mistakesCount = playerSummary.mistakes + playerSummary.missedWins
@@ -260,7 +245,38 @@ class AnalyzeGameUseCase(
                 evaluations = data.evaluations
             )
 
-            val finalGame = gameRepository.update(analyzedGame)
+            // Ошибки и персональная статистика Game считаются СТРОГО по ходам игрока
+            val playerMistakes = data.analyzedMoves
+                .filter { it.color == game.playerColor && it.isMistake() }
+                .mapNotNull { move ->
+                    val fenBefore = data.fenPositions[move.moveIndex].orEmpty()
+                    val bestMoveUci = data.bestMovesUci[move.moveIndex].orEmpty()
+                    val semantic = data.semanticByMoveIndex[move.moveIndex]
+                    move.toMistake(
+                        themeId = detectThemeId(move, fenBefore, bestMoveUci, semantic),
+                        fenBefore = fenBefore
+                    )
+                }
+
+            val persistBlock: suspend () -> Triple<Game, List<AnalyzedMove>, List<Mistake>> = {
+                // При отсутствии transactionRunner старые записи удаляются неатомарно
+                if (transactionRunner == null) {
+                    clearedOldArtifacts = true
+                }
+                analyzedMoveRepository.deleteByGameId(gameId)
+                mistakeRepository.deleteByGameId(gameId)
+
+                val persistedMoves = analyzedMoveRepository.saveAll(data.analyzedMoves)
+                val persistedMistakes = mistakeRepository.saveAll(playerMistakes)
+                val updatedGame = gameRepository.update(analyzedGame)
+                Triple(updatedGame, persistedMoves, persistedMistakes)
+            }
+
+            val (finalGame, savedMoves, savedMistakes) = if (transactionRunner != null) {
+                transactionRunner.run { persistBlock() }
+            } else {
+                persistBlock()
+            }
             gameInProgress = null
 
             Log.i(
@@ -276,11 +292,16 @@ class AnalyzeGameUseCase(
                 )
             )
         } catch (e: CancellationException) {
-            // При отмене возвращаем партию в PENDING, чтобы её можно было запустить снова
+            // При отмене возвращаем партию в PENDING (или в COMPLETED, если старый разбор ещё цел)
             gameInProgress?.let { inProgress ->
+                val restoreStatus = if (!clearedOldArtifacts && originalStatus == AnalysisStatus.COMPLETED) {
+                    AnalysisStatus.COMPLETED
+                } else {
+                    AnalysisStatus.PENDING
+                }
                 withContext(NonCancellable) {
                     runCatching {
-                        gameRepository.update(inProgress.copy(analysisStatus = AnalysisStatus.PENDING))
+                        gameRepository.update(inProgress.copy(analysisStatus = restoreStatus))
                     }
                 }
             }
@@ -288,8 +309,13 @@ class AnalyzeGameUseCase(
         } catch (e: Exception) {
             Log.e(TAG, "Analysis failed", e)
             gameInProgress?.let { inProgress ->
+                val updated = if (!clearedOldArtifacts && originalStatus == AnalysisStatus.COMPLETED) {
+                    inProgress.copy(analysisStatus = AnalysisStatus.COMPLETED)
+                } else {
+                    inProgress.failAnalysis()
+                }
                 withContext(NonCancellable) {
-                    runCatching { gameRepository.update(inProgress.failAnalysis()) }
+                    runCatching { gameRepository.update(updated) }
                 }
             }
             emit(AnalysisProgress.Failed("Ошибка анализа: ${e.message ?: "неизвестная ошибка"}"))
@@ -567,33 +593,7 @@ class AnalyzeGameUseCase(
     // ==================== РАЗБОР PGN И ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ====================
 
     private fun parseMoves(normalized: ChessMoveUtils.NormalizedPgn): List<Move> {
-        val tempFile = File.createTempFile("analyze", ".pgn")
-        return try {
-            tempFile.writeText(normalized.document)
-            val pgnHolder = PgnHolder(tempFile.absolutePath)
-            pgnHolder.loadPgn()
-            val pgnMoves = pgnHolder.games.firstOrNull()?.halfMoves?.toList().orEmpty()
-            if (pgnMoves.isNotEmpty()) {
-                pgnMoves
-            } else {
-                parseMovesFallback(normalized)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "PgnHolder failed, attempting MoveList SAN fallback", e)
-            parseMovesFallback(normalized)
-        } finally {
-            tempFile.delete()
-        }
-    }
-
-    private fun parseMovesFallback(normalized: ChessMoveUtils.NormalizedPgn): List<Move> {
-        val moveList = if (normalized.startFen != null) {
-            MoveList(normalized.startFen)
-        } else {
-            MoveList()
-        }
-        moveList.loadFromSan(normalized.movesText)
-        return moveList.toList()
+        return ChessMoveUtils.parseMovesInMemory(normalized)
     }
 
     private fun resolveMoveSan(move: Move, fenBefore: String): String {

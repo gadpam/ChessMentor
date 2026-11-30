@@ -2,14 +2,17 @@ package com.example.chessmentor.presentation.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,10 +31,21 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.chessmentor.presentation.ui.components.theme.ChessMentorTheme
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
+import java.util.Locale
 import kotlin.math.min
 
 data class BoardTheme(
@@ -90,13 +104,6 @@ object BoardThemes {
     }
 }
 
-data class PieceAnimation(
-    val piece: Piece,
-    val fromSquare: Square,
-    val toSquare: Square,
-    val progress: Float
-)
-
 private val FILE_LABELS = charArrayOf('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h')
 private val LEGAL_MOVE_INDICATOR_COLOR = Color(0x48000000)
 private val LEGAL_CAPTURE_RING_COLOR = Color(0x58000000)
@@ -130,23 +137,25 @@ fun ChessBoard(
     }
 
     var animatingPieceState by remember { mutableStateOf<Pair<Piece, Pair<Square, Square>>?>(null) }
+    val animProgress = remember { Animatable(1f) }
+    val animationProgress = animProgress.value
 
-    val animationProgress by animateFloatAsState(
-        targetValue = if (animatingPieceState != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        finishedListener = { animatingPieceState = null },
-        label = "piece_move"
-    )
-
-    LaunchedEffect(lastMove, board.fen) {
+    LaunchedEffect(lastMove, board.fen, animateMove) {
         if (lastMove != null && animateMove) {
             val piece = board.getPiece(lastMove.second)
             if (piece != Piece.NONE) {
                 animatingPieceState = piece to lastMove
+                animProgress.snapTo(0f)
+                animProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                )
+                animatingPieceState = null
+                return@LaunchedEffect
             }
-        } else {
-            animatingPieceState = null
         }
+        animatingPieceState = null
+        animProgress.snapTo(1f)
     }
 
     val checkedKingPiece = remember(board.fen) {
@@ -160,7 +169,7 @@ fun ChessBoard(
         }
     }
 
-    Box(modifier = modifier.background(Color.Transparent)) {
+    BoxWithConstraints(modifier = modifier.background(Color.Transparent)) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -198,9 +207,9 @@ fun ChessBoard(
 
             val lightCoordArgb = theme.darkSquare.toArgb()
             val darkCoordArgb = theme.lightSquare.toArgb()
-            val drawCoords = showCoordinates && squareSize >= 28f
+            val drawCoords = showCoordinates && squareSize >= 18.dp.toPx()
             if (drawCoords) {
-                coordinatePaint.textSize = (squareSize * 0.21f).coerceIn(10f, 28f)
+                coordinatePaint.textSize = (squareSize * 0.22f).coerceIn(8.sp.toPx(), 13.sp.toPx())
             }
 
             translate(left = xOffset, top = yOffset) {
@@ -382,5 +391,95 @@ fun ChessBoard(
                 }
             }
         }
+
+        // Умная семантика для TalkBack на интерактивной доске: только занятые клетки
+        // и допустимые поля хода выбранной фигуры (без 64 пустых остановок и без спойлеров).
+        if (onSquareClick != null) {
+            val boardSizeDp = minOf(maxWidth, maxHeight)
+            if (boardSizeDp > 0.dp) {
+                val squareSizeDp = boardSizeDp / 8f
+                val xOffsetDp = (maxWidth - boardSizeDp) / 2f
+                val yOffsetDp = (maxHeight - boardSizeDp) / 2f
+
+                for (rank in 0..7) {
+                    for (file in 0..7) {
+                        val actualRank = if (flipped) rank else 7 - rank
+                        val actualFile = if (flipped) 7 - file else file
+                        val square = Square.squareAt(actualRank * 8 + actualFile)
+                        val piece = board.getPiece(square)
+                        val isLegalMove = square in legalMoveSquares
+                        val isLegalCapture = square in legalCaptureSquares
+                        if (piece == Piece.NONE && !isLegalMove && !isLegalCapture) continue
+
+                        val coord = square.value().lowercase(Locale.ROOT)
+                        val isSelected = square == selectedSquare
+                        val isCheckedKing = checkedKingPiece != Piece.NONE && piece == checkedKingPiece
+
+                        val description = if (piece == Piece.NONE) {
+                            "Пойти на $coord"
+                        } else {
+                            buildString {
+                                append("$coord: ${describePieceRu(piece)}")
+                                if (isSelected) append(", выбрано")
+                                if (isLegalCapture) append(", можно побить")
+                                if (isCheckedKing) append(", шах")
+                            }
+                        }
+                        val actionLabel = when {
+                            piece == Piece.NONE -> "Пойти на $coord"
+                            isSelected -> "Снять выбор"
+                            isLegalCapture -> "Взять на $coord"
+                            else -> "Выбрать $coord"
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .offset(
+                                    x = xOffsetDp + squareSizeDp * file,
+                                    y = yOffsetDp + squareSizeDp * rank
+                                )
+                                .size(squareSizeDp)
+                                .semantics {
+                                    contentDescription = description
+                                    role = Role.Button
+                                    if (isSelected) selected = true
+                                    onClick(label = actionLabel) {
+                                        currentOnSquareClick?.invoke(square)
+                                        true
+                                    }
+                                }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun describePieceRu(piece: Piece): String = when (piece) {
+    Piece.WHITE_PAWN -> "белая пешка"
+    Piece.WHITE_KNIGHT -> "белый конь"
+    Piece.WHITE_BISHOP -> "белый слон"
+    Piece.WHITE_ROOK -> "белая ладья"
+    Piece.WHITE_QUEEN -> "белый ферзь"
+    Piece.WHITE_KING -> "белый король"
+    Piece.BLACK_PAWN -> "чёрная пешка"
+    Piece.BLACK_KNIGHT -> "чёрный конь"
+    Piece.BLACK_BISHOP -> "чёрный слон"
+    Piece.BLACK_ROOK -> "чёрная ладья"
+    Piece.BLACK_QUEEN -> "чёрный ферзь"
+    Piece.BLACK_KING -> "чёрный король"
+    Piece.NONE -> "пустая клетка"
+}
+
+@Preview(showBackground = true, name = "ChessBoard Light")
+@Composable
+private fun ChessBoardPreview() {
+    ChessMentorTheme(darkTheme = false) {
+        ChessBoard(
+            board = Board(),
+            modifier = Modifier.size(320.dp),
+            animateMove = false
+        )
     }
 }

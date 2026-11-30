@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.analysis.MistakeAnalysis
+import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.entity.Exercise
 import com.example.chessmentor.domain.entity.ExerciseAttempt
 import com.example.chessmentor.domain.entity.TacticalPattern
@@ -78,6 +79,7 @@ data class TrainingUiState(
     val isSolved: Boolean = false,
     val isSolutionRevealed: Boolean = false,
     val isLoading: Boolean = false,
+    val isInitializationError: Boolean = false,
     val hasActiveExercise: Boolean = false,
     val hasNoUserMistakes: Boolean = false,
     val hintLevel: HintLevel = HintLevel.NONE,
@@ -98,6 +100,7 @@ data class TrainingUiState(
     val moveRevealedInExercise: Boolean = false,
     val isReviewOfFailed: Boolean = false,
     val nextReviewNote: String? = null,
+    val saveWarningMessage: String? = null,
     val dueReviewCount: Int = 0,
     val currentStepNumber: Int = 1,
     val totalPlayerSteps: Int = 1,
@@ -107,6 +110,10 @@ data class TrainingUiState(
     val sessionStepNumber: Int = 0,
     val sessionTotalSteps: Int = TrainingSessionPlanner.DEFAULT_SESSION_SIZE,
     val sessionPhase: SessionPhase? = null,
+    val sessionCleanCount: Int = 0,
+    val sessionFailedCount: Int = 0,
+    val sessionSkippedCount: Int = 0,
+    val sessionStepStatuses: List<SmartSessionStepStatus> = emptyList(),
     val sessionSummary: SessionSummary? = null,
 
     // Пост-разбор решения и свободный анализ со Stockfish
@@ -128,11 +135,24 @@ data class TrainingUiState(
     val punishmentAnimationStep: Int = 0,
     val isAnimatingPunishment: Boolean = false,
     val isErrorShake: Boolean = false,
+    val isPaused: Boolean = false,
 
     // Звуковые события (soundEventId монотонно растёт для надёжной обработки в LaunchedEffect)
     val soundEvent: TrainingSoundEvent? = null,
     val soundEventId: Long = 0L
 )
+
+internal object TrainingPauseClock {
+    fun adjustStartAfterResume(startTimeMs: Long, pauseStartedAtMs: Long?, nowMs: Long): Long {
+        val pausedAt = pauseStartedAtMs ?: return startTimeMs
+        return startTimeMs + (nowMs - pausedAt).coerceAtLeast(0L)
+    }
+
+    fun elapsedSeconds(startTimeMs: Long, pauseStartedAtMs: Long?, nowMs: Long): Int {
+        val effectiveNow = pauseStartedAtMs ?: nowMs
+        return ((effectiveNow - startTimeMs) / 1000).toInt().coerceAtLeast(0)
+    }
+}
 
 data class SessionStats(
     val solved: Int = 0,
@@ -145,12 +165,33 @@ data class SessionStats(
     val netRatingDelta: Int = 0
 )
 
+enum class SmartSessionStepStatus {
+    PENDING,
+    CURRENT,
+    CLEAN,
+    SOLVED_WITH_ASSIST,
+    FAILED,
+    SKIPPED
+}
+
 enum class HintLevel { NONE, PIECE_HIGHLIGHT, FULL_SOLUTION }
 private data class PendingMoveCheck(
     val before: TrainingUiState,
     val move: Move,
     val previousThinkMs: Long?,
+    val previousPlyTurnStartedAt: Long,
+    val previousPlyThinkMs: Long?,
     val startedAt: Long
+)
+
+private data class AttemptSnapshot(
+    val userId: Long,
+    val exerciseId: Long,
+    val rawUciMoves: List<String>,
+    val hintUsage: HintUsage,
+    val retryCount: Int,
+    val firstMoveThinkMs: Long?,
+    val timeSpentSeconds: Int
 )
 
 class TrainingViewModel(
@@ -164,13 +205,16 @@ class TrainingViewModel(
         private const val HUMAN_REACTION_DELAY_MS = 650L
         private const val ANIMATION_DELAY_MS = 600L
         private const val PUNISHMENT_DISPLAY_MS = 2200L
+        internal const val MAX_WRONG_ATTEMPTS_PER_PUZZLE = 3
         private const val MAX_SOLUTION_PLIES = PuzzleQualityEvaluator.MAX_QUIESCENCE_PLIES
-        private const val FREE_ANALYSIS_DEPTH = 12
+        private const val FREE_ANALYSIS_DEPTH = EngineAnalysisProfile.INTERACTIVE_ANALYSIS_DEPTH
+        private const val VERIFICATION_DEPTH = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+        private const val PUZZLE_GEN_DEPTH = EngineAnalysisProfile.PUZZLE_GENERATION_DEPTH
     }
 
     private val semanticAnalyzer = container.semanticMistakeAnalyzer
 
-    private val _uiState = mutableStateOf(TrainingUiState())
+    private val _uiState = mutableStateOf(TrainingUiState(isLoading = true))
     val uiState: State<TrainingUiState> = _uiState
 
     private var currentUser: User? = null
@@ -181,7 +225,10 @@ class TrainingViewModel(
     private val recordedMoves = mutableListOf<String>()
     private var currentMoveIndex = 0
     private var startTime: Long = 0
+    private var plyTurnStartedAt: Long = 0
+    private var pauseStartedAt: Long? = null
     private var firstMoveThinkTimeMs: Long? = null
+    private var currentPlyThinkTimeMs: Long? = null
     private var attemptMistakeCount: Int = 0
     private var attemptFailed = false
     private var failedAttemptSaved = false
@@ -207,29 +254,99 @@ class TrainingViewModel(
     private var smartSessionCleanCount: Int = 0
     private var smartSessionSolvedCount: Int = 0
     private var smartSessionFailedCount: Int = 0
+    private var smartSessionSkippedCount: Int = 0
     private var smartSessionImpulsiveCount: Int = 0
     private var smartSessionNetElo: Int = 0
     private var smartSessionTotalSeconds: Int = 0
     private var smartSessionOutcomeRecorded: Boolean = false
     private val smartSessionSeenIds = mutableSetOf<Long>()
     private val smartSessionMissedPatterns = mutableListOf<String>()
+    private val smartSessionStepStatuses = mutableListOf<SmartSessionStepStatus>()
 
     private fun resetSmartSessionTrackers() {
         smartSessionStep = 0
         smartSessionCleanCount = 0
         smartSessionSolvedCount = 0
         smartSessionFailedCount = 0
+        smartSessionSkippedCount = 0
         smartSessionImpulsiveCount = 0
         smartSessionNetElo = 0
         smartSessionTotalSeconds = 0
         smartSessionOutcomeRecorded = false
         smartSessionSeenIds.clear()
         smartSessionMissedPatterns.clear()
+        smartSessionStepStatuses.clear()
     }
+
+    private fun initializeSmartSessionTrackers() {
+        resetSmartSessionTrackers()
+        smartSessionStep = 1
+        val total = TrainingSessionPlanner.DEFAULT_SESSION_SIZE
+        repeat(total) { idx ->
+            smartSessionStepStatuses.add(
+                if (idx == 0) SmartSessionStepStatus.CURRENT else SmartSessionStepStatus.PENDING
+            )
+        }
+    }
+
+    private fun setCurrentSmartSessionStepStatus(status: SmartSessionStepStatus) {
+        if (_uiState.value.mode !is TrainingMode.SmartSession) return
+        val idx = smartSessionStep - 1
+        if (idx in smartSessionStepStatuses.indices) {
+            smartSessionStepStatuses[idx] = status
+        }
+    }
+
+    private fun resetTransientUiState(state: TrainingUiState): TrainingUiState = state.copy(
+        isSolved = false,
+        isSolutionRevealed = false,
+        moveRevealedInExercise = false,
+        isAnimatingPunishment = false,
+        punishmentAnimationStep = 0,
+        isAnimatingIntro = false,
+        isErrorShake = false,
+        checkUnavailable = false,
+        isFreeAnalysisMode = false,
+        isAnalyzingPosition = false,
+        analysisEvalText = null,
+        analysisBestMoveSan = null,
+        analysisBestMoveUci = null,
+        canUndoAnalysisMove = false,
+        currentMistakeAnalysis = null,
+        showBetterMoveHint = false,
+        betterMoveShown = false,
+        isReviewOfFailed = false,
+        reviewSteps = emptyList(),
+        reviewStepIndex = 0,
+        solutionSanLine = null,
+        postSolveExplanation = null,
+        nextReviewNote = null,
+        saveWarningMessage = null,
+        isDailyAlreadySolved = false,
+        hintLevel = HintLevel.NONE,
+        hasActiveExercise = false,
+        isPaused = false,
+        arrows = emptyList(),
+        highlights = emptyList(),
+        lastRatingDelta = null
+    )
 
     // ================================================================
     // ИНИЦИАЛИЗАЦИЯ И ПЕРЕКЛЮЧЕНИЕ РЕЖИМОВ
     // ================================================================
+
+    fun showInitializationError(message: String) {
+        currentJob?.cancel()
+        currentExercise = null
+        resetStateForNewExercise()
+        _uiState.value = resetTransientUiState(_uiState.value).copy(
+            isLoading = false,
+            isInitializationError = true,
+            isInputLocked = true,
+            sessionSummary = null,
+            feedbackMessage = message
+        )
+    }
 
     fun init(
         user: User,
@@ -241,14 +358,17 @@ class TrainingViewModel(
         currentUser = user
 
         val modeChangedByNavigation = initialMode != null &&
-            (initialMode != _uiState.value.mode || initialMode is TrainingMode.FromGame)
+            (initialMode != _uiState.value.mode ||
+                initialMode is TrainingMode.FromGame ||
+                initialMode is TrainingMode.SkillTransfer ||
+                _uiState.value.sessionSummary != null)
 
         if (isNewUser) {
             interleavedQueue.clear()
             resetSmartSessionTrackers()
             completedRatedSittings = 0
             val targetMode = initialMode ?: TrainingMode.All
-            _uiState.value = TrainingUiState(mode = targetMode)
+            _uiState.value = TrainingUiState(mode = targetMode, isLoading = true)
             initializeExercisesAndLoad(targetMode)
         } else if (modeChangedByNavigation && initialMode != null) {
             selectMode(initialMode)
@@ -263,24 +383,27 @@ class TrainingViewModel(
     fun restartSmartSession() {
         val userId = currentUser?.id ?: return
         currentJob?.cancel()
+        currentExercise = null
+        resetStateForNewExercise()
         interleavedQueue.clear()
-        resetSmartSessionTrackers()
-        smartSessionStep = 1
+        initializeSmartSessionTrackers()
         val firstPhase = TrainingSessionPlanner.phaseForStep(1)
 
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = resetTransientUiState(_uiState.value).copy(
             mode = TrainingMode.SmartSession,
             isLoading = true,
+            isInitializationError = false,
             isInputLocked = true,
             hasNoUserMistakes = false,
             sessionSummary = null,
             sessionStepNumber = 1,
             sessionTotalSteps = TrainingSessionPlanner.DEFAULT_SESSION_SIZE,
             sessionPhase = firstPhase,
-            arrows = emptyList(),
-            highlights = emptyList(),
-            lastRatingDelta = null,
-            feedbackMessage = "Готовим сессию из ${TrainingSessionPlanner.DEFAULT_SESSION_SIZE} задач..."
+            sessionCleanCount = 0,
+            sessionFailedCount = 0,
+            sessionSkippedCount = 0,
+            sessionStepStatuses = smartSessionStepStatuses.toList(),
+            feedbackMessage = "Подбираем задачу…"
         )
 
         currentJob = viewModelScope.launch {
@@ -300,6 +423,7 @@ class TrainingViewModel(
         }
         if (_uiState.value.mode == mode &&
             mode !is TrainingMode.FromGame &&
+            mode !is TrainingMode.SkillTransfer &&
             currentExercise != null &&
             !_uiState.value.isLoading
         ) {
@@ -307,30 +431,34 @@ class TrainingViewModel(
         }
 
         currentJob?.cancel()
+        currentExercise = null
+        resetStateForNewExercise()
         if (mode !is TrainingMode.All && mode !is TrainingMode.SmartSession) {
             interleavedQueue.clear()
         }
-        resetSmartSessionTrackers()
         val initialPhase = if (mode is TrainingMode.SmartSession) {
-            smartSessionStep = 1
+            initializeSmartSessionTrackers()
             TrainingSessionPlanner.phaseForStep(1)
         } else {
+            resetSmartSessionTrackers()
             null
         }
 
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = resetTransientUiState(_uiState.value).copy(
             mode = mode,
             isLoading = true,
+            isInitializationError = false,
             isInputLocked = true,
             hasNoUserMistakes = false,
             sessionSummary = null,
             sessionStepNumber = smartSessionStep,
             sessionTotalSteps = TrainingSessionPlanner.DEFAULT_SESSION_SIZE,
             sessionPhase = initialPhase,
-            arrows = emptyList(),
-            highlights = emptyList(),
-            lastRatingDelta = null,
-            feedbackMessage = "Подбираем задачу (${mode.displayName})..."
+            sessionCleanCount = 0,
+            sessionFailedCount = 0,
+            sessionSkippedCount = 0,
+            sessionStepStatuses = smartSessionStepStatuses.toList(),
+            feedbackMessage = "Подбираем задачу…"
         )
 
         currentJob = viewModelScope.launch {
@@ -367,25 +495,32 @@ class TrainingViewModel(
     private fun initializeExercisesAndLoad(mode: TrainingMode) {
         val userId = currentUser?.id ?: return
         currentJob?.cancel()
+        currentExercise = null
+        resetStateForNewExercise()
 
-        resetSmartSessionTrackers()
         val initialPhase = if (mode is TrainingMode.SmartSession) {
-            smartSessionStep = 1
+            initializeSmartSessionTrackers()
             TrainingSessionPlanner.phaseForStep(1)
         } else {
+            resetSmartSessionTrackers()
             null
         }
 
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = resetTransientUiState(_uiState.value).copy(
             mode = mode,
             isLoading = true,
+            isInitializationError = false,
             isInputLocked = true,
             hasNoUserMistakes = false,
             sessionSummary = null,
             sessionStepNumber = smartSessionStep,
             sessionTotalSteps = TrainingSessionPlanner.DEFAULT_SESSION_SIZE,
             sessionPhase = initialPhase,
-            feedbackMessage = "Подготавливаем задачи..."
+            sessionCleanCount = 0,
+            sessionFailedCount = 0,
+            sessionSkippedCount = 0,
+            sessionStepStatuses = smartSessionStepStatuses.toList(),
+            feedbackMessage = "Подбираем задачу…"
         )
 
         currentJob = viewModelScope.launch {
@@ -441,8 +576,11 @@ class TrainingViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error initializing training", e)
+                currentExercise = null
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
+                    isInitializationError = true,
+                    isInputLocked = true,
                     hasActiveExercise = false,
                     feedbackMessage = "Сбой: ${e.message}"
                 )
@@ -510,15 +648,12 @@ class TrainingViewModel(
                     impulsiveMistakeCount = smartSessionImpulsiveCount,
                     netRatingDelta = smartSessionNetElo,
                     totalTimeSeconds = smartSessionTotalSeconds,
-                    missedPatternNames = smartSessionMissedPatterns
+                    missedPatternNames = smartSessionMissedPatterns,
+                    skippedCount = smartSessionSkippedCount
                 )
-                _uiState.value = state.copy(
+                _uiState.value = resetTransientUiState(state).copy(
                     isLoading = false,
                     isInputLocked = true,
-                    hasActiveExercise = false,
-                    isFreeAnalysisMode = false,
-                    arrows = emptyList(),
-                    highlights = emptyList(),
                     sessionSummary = summary,
                     feedbackMessage = null
                 )
@@ -537,6 +672,7 @@ class TrainingViewModel(
         }
 
         val nextPhase = if (effectiveMode is TrainingMode.SmartSession) {
+            setCurrentSmartSessionStepStatus(SmartSessionStepStatus.CURRENT)
             TrainingSessionPlanner.phaseForStep(smartSessionStep)
         } else {
             null
@@ -544,16 +680,17 @@ class TrainingViewModel(
 
         currentJob?.cancel()
 
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = resetTransientUiState(_uiState.value).copy(
             mode = effectiveMode,
             isLoading = true,
             isInputLocked = true,
             sessionSummary = null,
             sessionStepNumber = if (effectiveMode is TrainingMode.SmartSession) smartSessionStep else 0,
             sessionPhase = nextPhase,
-            arrows = emptyList(),
-            highlights = emptyList(),
-            lastRatingDelta = null,
+            sessionCleanCount = if (effectiveMode is TrainingMode.SmartSession) smartSessionCleanCount else 0,
+            sessionFailedCount = if (effectiveMode is TrainingMode.SmartSession) smartSessionFailedCount else 0,
+            sessionSkippedCount = if (effectiveMode is TrainingMode.SmartSession) smartSessionSkippedCount else 0,
+            sessionStepStatuses = if (effectiveMode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else emptyList(),
             feedbackMessage = null
         )
 
@@ -564,15 +701,68 @@ class TrainingViewModel(
         }
     }
 
+    private fun resumeClockAdjustment(nowMs: Long = System.currentTimeMillis()) {
+        val pausedAt = pauseStartedAt ?: return
+        pauseStartedAt = null
+        val pausedDelta = (nowMs - pausedAt).coerceAtLeast(0L)
+        startTime = TrainingPauseClock.adjustStartAfterResume(startTime, pausedAt, nowMs)
+        plyTurnStartedAt += pausedDelta
+    }
+
+    private fun effectiveElapsedSeconds(nowMs: Long = System.currentTimeMillis()): Int {
+        return TrainingPauseClock.elapsedSeconds(startTime, pauseStartedAt, nowMs)
+    }
+
+    /**
+     * Ставит активную задачу на паузу без сброса позиции, серии или уже использованных подсказок,
+     * останавливая счётчик времени расчёта.
+     */
+    fun onPauseTraining(nowMs: Long = System.currentTimeMillis()) {
+        val state = _uiState.value
+        if (state.isLoading || !state.hasActiveExercise || state.isSolved || state.isSolutionRevealed ||
+            state.checkUnavailable || state.isPaused
+        ) {
+            return
+        }
+        if (pauseStartedAt == null) {
+            pauseStartedAt = nowMs
+        }
+        _uiState.value = state.copy(
+            isPaused = true,
+            isInputLocked = true,
+            feedbackMessage = "Пауза — позиция и подсказки сохранены"
+        )
+    }
+
+    /**
+     * Снимает паузу и исключает время простоя из расчётного таймера задачи.
+     */
+    fun onResumeTraining(nowMs: Long = System.currentTimeMillis()) {
+        val state = _uiState.value
+        resumeClockAdjustment(nowMs)
+        if (!state.isPaused) return
+        val keepLocked = state.isLoading || state.isSolved || state.isSolutionRevealed ||
+            state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable
+        _uiState.value = state.copy(
+            isPaused = false,
+            isInputLocked = keepLocked,
+            feedbackMessage = "Продолжайте — ваш ход"
+        )
+    }
+
     private fun finalizeCurrentSessionExerciseIfNeeded() {
         if (_uiState.value.mode !is TrainingMode.SmartSession || smartSessionOutcomeRecorded) return
         val ex = currentExercise ?: return
         smartSessionOutcomeRecorded = true
-        val elapsed = ((System.currentTimeMillis() - startTime) / 1000).toInt().coerceIn(1, 600)
+        val elapsed = effectiveElapsedSeconds().coerceIn(1, 600)
         smartSessionTotalSeconds += elapsed
         if (attemptFailed || _uiState.value.isSolutionRevealed) {
             smartSessionFailedCount++
             smartSessionMissedPatterns.add(ex.tacticalPattern.displayName)
+            setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
+        } else if (!_uiState.value.isSolved) {
+            smartSessionSkippedCount++
+            setCurrentSmartSessionStepStatus(SmartSessionStepStatus.SKIPPED)
         }
     }
 
@@ -582,6 +772,9 @@ class TrainingViewModel(
     fun onSkipExercise() {
         val state = _uiState.value
         if (state.isLoading || state.isAnimatingPunishment) return
+        if (state.isPaused) {
+            resumeClockAdjustment()
+        }
         if (state.isSolved || state.isSolutionRevealed) {
             loadNextExercise()
             return
@@ -589,11 +782,26 @@ class TrainingViewModel(
 
         val stats = state.sessionStats
         val updatedStreak = if (maxHintUsed == HintUsage.FULL_SOLUTION) 0 else stats.currentStreak
+        if (state.mode is TrainingMode.SmartSession && !smartSessionOutcomeRecorded) {
+            smartSessionOutcomeRecorded = true
+            if (!attemptFailed) {
+                smartSessionSkippedCount++
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.SKIPPED)
+            } else {
+                smartSessionTotalSeconds += effectiveElapsedSeconds().coerceIn(1, 600)
+                smartSessionFailedCount++
+                currentExercise?.tacticalPattern?.displayName?.let { smartSessionMissedPatterns.add(it) }
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
+            }
+        }
         _uiState.value = state.copy(
             sessionStats = stats.copy(
                 skipped = stats.skipped + 1,
                 currentStreak = updatedStreak
-            )
+            ),
+            sessionFailedCount = if (state.mode is TrainingMode.SmartSession) smartSessionFailedCount else state.sessionFailedCount,
+            sessionSkippedCount = if (state.mode is TrainingMode.SmartSession) smartSessionSkippedCount else state.sessionSkippedCount,
+            sessionStepStatuses = if (state.mode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else state.sessionStepStatuses
         )
 
         // Если пропускается задача дня — переходим в общую тренировку
@@ -612,8 +820,12 @@ class TrainingViewModel(
         val state = _uiState.value
         if (state.isLoading || state.isSolved || state.isSolutionRevealed || state.isAnimatingPunishment) return
         if (!state.hasActiveExercise || targetSequence.isEmpty()) return
+        if (state.isPaused) {
+            resumeClockAdjustment()
+        }
 
         currentJob?.cancel()
+        pendingCheck = null
         maxHintUsed = HintUsage.FULL_SOLUTION
 
         val remainingMoves = targetSequence.drop(currentMoveIndex)
@@ -627,76 +839,107 @@ class TrainingViewModel(
         }
 
         currentJob = viewModelScope.launch {
-            val startFen = positionBeforePlayerMove.ifBlank { state.board.fen }
-            val simBoard = Board().apply { loadFromFen(startFen) }
-
-            // Формируем читаемую запись решения в SAN
-            val sanNotation = buildSanLine(startFen, remainingMoves)
-
-            _uiState.value = _uiState.value.copy(
-                board = Board().apply { loadFromFen(startFen) },
-                isInputLocked = true,
-                hintLevel = HintLevel.FULL_SOLUTION,
-                highlights = emptyList(),
-                currentMistakeAnalysis = null,
-                showBetterMoveHint = false,
-                lastRatingDelta = 0,
-                sessionStats = stats.copy(
-                    failed = if (shouldRecordFail) stats.failed + 1 else stats.failed,
-                    currentStreak = 0
-                ),
-                feedbackMessage = "Показываем решение"
-            )
-
-            if (shouldRecordFail) {
-                runCatching {
-                    saveAttempt(solved = false, solutionRevealed = true)
-                    completedRatedSittings++
-                }
-                scheduleInterleavedReinforcement(null)
-            }
-
-            // Пошагово разыгрываем оставшуюся линию решения
-            var lastPlayedMove = _uiState.value.lastMove
-            for ((idx, uci) in remainingMoves.withIndex()) {
-                val isPlayerPly = idx % 2 == 0
-                val arrowColor = if (isPlayerPly) Color(0xCC4CAF50) else Color(0xAA2196F3)
-                createArrowFromUci(uci, arrowColor)?.let { arrow ->
-                    _uiState.value = _uiState.value.copy(arrows = listOf(arrow))
-                }
-                delay(ANIMATION_DELAY_MS)
-
-                val parsed = ChessMoveUtils.parseUciMove(simBoard, uci) ?: break
-                val wasCapture = isCaptureMove(simBoard, parsed)
-                if (!simBoard.doMove(parsed)) break
-                lastPlayedMove = parsed.from to parsed.to
-
-                emitBoardWithSound(
-                    newBoard = Board().apply { loadFromFen(simBoard.fen) },
-                    movePair = lastPlayedMove,
-                    wasCapture = wasCapture
-                )
-                delay(ANIMATION_DELAY_MS / 2)
-            }
-
-            val card = refreshCardAndDueCount()
-
-            val postReview = buildPostSolveReviewState()
-            val fullSan = postReview.second.ifBlank { sanNotation }
-
-            _uiState.value = _uiState.value.copy(
-                isSolutionRevealed = true,
-                isInputLocked = true,
-                isFreeAnalysisMode = false,
-                arrows = emptyList(),
-                reviewSteps = postReview.first,
-                reviewStepIndex = (postReview.first.size - 1).coerceAtLeast(0),
-                solutionSanLine = fullSan,
-                postSolveExplanation = postReview.third,
-                feedbackMessage = "Решение показано",
-                nextReviewNote = card?.takeUnless { isCurrentDailyAlreadySolved }?.let(SpacedRepetitionScheduler::formatNextIntervalNote)
+            revealRemainingSolutionSuspend(
+                headerMessage = "Показываем решение",
+                finalMessage = "Решение показано",
+                saveFailRecord = shouldRecordFail
             )
         }
+    }
+
+    private suspend fun revealRemainingSolutionSuspend(
+        headerMessage: String,
+        finalMessage: String,
+        saveFailRecord: Boolean
+    ) {
+        val state = _uiState.value
+        val remainingMoves = targetSequence.drop(currentMoveIndex)
+        val startFen = positionBeforePlayerMove.ifBlank { state.board.fen }
+        val simBoard = Board().apply { loadFromFen(startFen) }
+        val sanNotation = buildSanLine(startFen, remainingMoves)
+        val stats = state.sessionStats
+
+        _uiState.value = state.copy(
+            board = Board().apply { loadFromFen(startFen) },
+            lastMove = lastMoveBeforePlayerMove,
+            isInputLocked = true,
+            isPaused = false,
+            isAnimatingPunishment = false,
+            punishmentAnimationStep = 0,
+            checkUnavailable = false,
+            isErrorShake = false,
+            hintLevel = HintLevel.FULL_SOLUTION,
+            highlights = emptyList(),
+            arrows = emptyList(),
+            currentMistakeAnalysis = null,
+            showBetterMoveHint = false,
+            lastRatingDelta = if (saveFailRecord) 0 else state.lastRatingDelta,
+            sessionStats = stats.copy(
+                failed = if (saveFailRecord) stats.failed + 1 else stats.failed,
+                currentStreak = 0
+            ),
+            feedbackMessage = headerMessage
+        )
+
+        if (saveFailRecord) {
+            runCatching {
+                saveAttempt(solved = false, solutionRevealed = true)
+                completedRatedSittings++
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                Log.w(TAG, "Failed to save revealed attempt", e)
+                _uiState.value = _uiState.value.copy(
+                    saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
+                )
+            }
+            scheduleInterleavedReinforcement(null)
+        }
+
+        // Пошагово разыгрываем оставшуюся линию решения
+        var lastPlayedMove = _uiState.value.lastMove
+        for ((idx, uci) in remainingMoves.withIndex()) {
+            val isPlayerPly = idx % 2 == 0
+            val arrowColor = if (isPlayerPly) Color(0xCC4CAF50) else Color(0xAA2196F3)
+            createArrowFromUci(uci, arrowColor)?.let { arrow ->
+                _uiState.value = _uiState.value.copy(arrows = listOf(arrow))
+            }
+            delay(ANIMATION_DELAY_MS)
+
+            val parsed = ChessMoveUtils.parseUciMove(simBoard, uci) ?: break
+            val wasCapture = isCaptureMove(simBoard, parsed)
+            if (!simBoard.doMove(parsed)) break
+            lastPlayedMove = parsed.from to parsed.to
+
+            emitBoardWithSound(
+                newBoard = Board().apply { loadFromFen(simBoard.fen) },
+                movePair = lastPlayedMove,
+                wasCapture = wasCapture
+            )
+            delay(ANIMATION_DELAY_MS / 2)
+        }
+
+        val card = refreshCardAndDueCount()
+
+        val postReview = buildPostSolveReviewState()
+        val fullSan = postReview.second.ifBlank { sanNotation }
+        if (state.mode is TrainingMode.SmartSession) {
+            setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
+        }
+
+        _uiState.value = _uiState.value.copy(
+            isSolutionRevealed = true,
+            isInputLocked = true,
+            isAnimatingPunishment = false,
+            isFreeAnalysisMode = false,
+            arrows = emptyList(),
+            reviewSteps = postReview.first,
+            reviewStepIndex = (postReview.first.size - 1).coerceAtLeast(0),
+            solutionSanLine = fullSan,
+            postSolveExplanation = postReview.third,
+            sessionStepStatuses = if (state.mode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else _uiState.value.sessionStepStatuses,
+            feedbackMessage = finalMessage,
+            nextReviewNote = card?.takeUnless { isCurrentDailyAlreadySolved }?.let(SpacedRepetitionScheduler::formatNextIntervalNote)
+        )
     }
 
     private fun buildSanLine(startFen: String, uciMoves: List<String>): String {
@@ -731,7 +974,11 @@ class TrainingViewModel(
             } else {
                 null
             }
-            val avoidRepeatedPattern = interleavedQueue.lastServedPattern
+            val avoidRepeatedPattern = if (mode is TrainingMode.SkillTransfer) {
+                null
+            } else {
+                interleavedQueue.lastServedPattern
+            }
             val sessionExclusions = if (isSmart) smartSessionSeenIds.toSet() else emptySet()
 
             val result = container.getTrainingExerciseUseCase.execute(
@@ -747,7 +994,9 @@ class TrainingViewModel(
             )
 
             // Если кроме только что решённых задач других в этом режиме нет — мягкий откат
-            val finalResult = if (result is GetTrainingExerciseUseCase.Result.NoSuitableExercises &&
+            // (для SkillTransfer откат запрещён: повторно показывать пройденные/отфильтрованные позиции нельзя)
+            val finalResult = if (mode !is TrainingMode.SkillTransfer &&
+                result is GetTrainingExerciseUseCase.Result.NoSuitableExercises &&
                 (excludeId != -1L || sessionExclusions.isNotEmpty())
             ) {
                 container.getTrainingExerciseUseCase.execute(
@@ -801,21 +1050,35 @@ class TrainingViewModel(
                 is GetTrainingExerciseUseCase.Result.NoSuitableExercises -> {
                     currentExercise = null
                     val isMistakesMode = mode is TrainingMode.MyMistakes
+                    val hasAnalyzedGames = if (isMistakesMode) {
+                        runCatching {
+                            container.gameRepository.findByUserId(userId).any { it.isAnalyzed() }
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    val missingPersonalSources = isMistakesMode && !hasAnalyzedGames
                     val emptyMessage = when {
+                        mode is TrainingMode.SkillTransfer && excludeId > 0L ->
+                            "Отлично! Вы проверили навык «${mode.displayName}» на всех доступных незнакомых позициях. Можно вернуться к разбору партии или открыть общий тактический банк."
+                        mode is TrainingMode.SkillTransfer ->
+                            "Для навыка «${mode.displayName}» пока нет новых незнакомых позиций. Вернитесь к разбору партии или откройте общий тактический банк."
                         mode is TrainingMode.FromGame && excludeId > 0L ->
                             "Отлично! Все ключевые ошибки этой партии отработаны. Можно вернуться к разбору партии или продолжить тренировку в общем режиме."
                         mode is TrainingMode.FromGame ->
                             "В этой партии не найдено подходящих тактических ошибок для тренажёра. Вернитесь к разбору партии или выберите общий режим!"
+                        missingPersonalSources ->
+                            "У вас пока нет разобранных партий. Загрузите PGN и запустите анализ — или выберите общий режим!"
                         isMistakesMode ->
-                            "У вас пока нет задач из собственных партий. Загрузите PGN и запустите анализ — или выберите общий режим!"
+                            "В ваших разобранных партиях пока не нашлось тактических ошибок для тренажёра. Попробуйте общий тактический банк!"
                         else ->
-                            "В выбранной теме пока нет задач. Попробуйте другую тему или общий режим."
+                            "В выбранном режиме сейчас нет новых задач. Переключите режим сверху или откройте общий банк."
                     }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         isInputLocked = true,
                         hasActiveExercise = false,
-                        hasNoUserMistakes = isMistakesMode,
+                        hasNoUserMistakes = missingPersonalSources,
                         feedbackMessage = emptyMessage
                     )
                 }
@@ -823,6 +1086,7 @@ class TrainingViewModel(
                     currentExercise = null
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
+                        isInitializationError = true,
                         isInputLocked = true,
                         hasActiveExercise = false,
                         feedbackMessage = finalResult.message
@@ -833,8 +1097,11 @@ class TrainingViewModel(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error loading exercise", e)
+            currentExercise = null
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
+                isInitializationError = true,
+                isInputLocked = true,
                 hasActiveExercise = false,
                 feedbackMessage = "Сбой: ${e.message}"
             )
@@ -853,8 +1120,12 @@ class TrainingViewModel(
         failedAttemptSaved = false
         maxHintUsed = HintUsage.NONE
         isCurrentDailyAlreadySolved = false
-        startTime = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        startTime = now
+        plyTurnStartedAt = now
+        pauseStartedAt = null
         firstMoveThinkTimeMs = null
+        currentPlyThinkTimeMs = null
         positionBeforePlayerMove = ""
         lastMoveBeforePlayerMove = null
         initialTriggerMoveUci = null
@@ -925,6 +1196,7 @@ class TrainingViewModel(
         val initialBanner = when {
             isAlreadySolvedDaily -> "Повтор без изменения рейтинга"
             mode is TrainingMode.DeepCalculation -> "Досчитайте весь форсированный вариант до первого хода"
+            mode is TrainingMode.SkillTransfer -> "Незнакомая позиция — проверьте навык без подсказки хода"
             else -> null
         }
 
@@ -955,6 +1227,7 @@ class TrainingViewModel(
             moveRevealedInExercise = false,
             isReviewOfFailed = isReviewOfFailed,
             nextReviewNote = null,
+            saveWarningMessage = null,
             dueReviewCount = dueReviewCount,
             currentStepNumber = 1,
             totalPlayerSteps = totalPlayerSteps,
@@ -988,43 +1261,58 @@ class TrainingViewModel(
                 )
                 delay(INTRO_PRE_MOVE_DELAY_MS)
 
-                soundCounter++
+                val latest = _uiState.value
+                val pausedNow = latest.isPaused || pauseStartedAt != null
                 val introSound = when {
                     newBoard.isKingAttacked -> TrainingSoundEvent.CHECK
                     wasCapture -> TrainingSoundEvent.CAPTURE
                     else -> TrainingSoundEvent.MOVE
                 }
-                startTime = System.currentTimeMillis()
+                startTime = pauseStartedAt ?: System.currentTimeMillis()
+                plyTurnStartedAt = startTime
                 firstMoveThinkTimeMs = null
-                _uiState.value = baseReadyState.copy(
+                currentPlyThinkTimeMs = null
+                if (!pausedNow) {
+                    soundCounter++
+                }
+                _uiState.value = latest.copy(
                     board = newBoard,
                     lastMove = initialPrevMove,
-                    isInputLocked = false,
+                    isPaused = pausedNow,
+                    isInputLocked = pausedNow,
                     isAnimatingIntro = false,
-                    feedbackMessage = initialBanner,
-                    soundEvent = introSound,
+                    feedbackMessage = if (pausedNow) "Пауза — позиция и подсказки сохранены" else initialBanner,
+                    soundEvent = if (pausedNow) latest.soundEvent else introSound,
                     soundEventId = soundCounter
                 )
             } else {
-                startTime = System.currentTimeMillis()
+                val pausedNow = _uiState.value.isPaused || pauseStartedAt != null
+                startTime = pauseStartedAt ?: System.currentTimeMillis()
+                plyTurnStartedAt = startTime
                 firstMoveThinkTimeMs = null
+                currentPlyThinkTimeMs = null
                 _uiState.value = baseReadyState.copy(
                     board = newBoard,
                     lastMove = initialPrevMove,
-                    isInputLocked = false,
+                    isPaused = pausedNow,
+                    isInputLocked = pausedNow,
                     isAnimatingIntro = false,
-                    feedbackMessage = initialBanner
+                    feedbackMessage = if (pausedNow) "Пауза — позиция и подсказки сохранены" else initialBanner
                 )
             }
         } else {
-            startTime = System.currentTimeMillis()
+            val pausedNow = _uiState.value.isPaused || pauseStartedAt != null
+            startTime = pauseStartedAt ?: System.currentTimeMillis()
+            plyTurnStartedAt = startTime
             firstMoveThinkTimeMs = null
+            currentPlyThinkTimeMs = null
             _uiState.value = baseReadyState.copy(
                 board = newBoard,
                 lastMove = initialPrevMove,
-                isInputLocked = false,
+                isPaused = pausedNow,
+                isInputLocked = pausedNow,
                 isAnimatingIntro = false,
-                feedbackMessage = initialBanner
+                feedbackMessage = if (pausedNow) "Пауза — позиция и подсказки сохранены" else initialBanner
             )
         }
 
@@ -1058,9 +1346,9 @@ class TrainingViewModel(
     private suspend fun extendSolutionWithEngine(fallbackUci: List<String>, board: Board) {
         withContext(Dispatchers.IO) {
             try {
-                val engine = container.chessEngine
+                val engine = verificationEngine
                 if (engine.init()) {
-                    val line = engine.getBestMoveWithLine(board.fen, 12)
+                    val line = engine.getBestMoveWithLine(board.fen, PUZZLE_GEN_DEPTH)
                     val validatedPv = normalizeSequenceToUci(
                         board.fen,
                         line?.principalVariation?.take(MAX_SOLUTION_PLIES).orEmpty()
@@ -1127,10 +1415,14 @@ class TrainingViewModel(
             return
         }
 
+        val now = System.currentTimeMillis()
         val previousThinkMs = firstMoveThinkTimeMs
+        val previousPlyTurnStartedAt = plyTurnStartedAt
+        val previousPlyThinkMs = currentPlyThinkTimeMs
         if (firstMoveThinkTimeMs == null && currentMoveIndex == 0 && attemptMistakeCount == 0) {
-            firstMoveThinkTimeMs = (System.currentTimeMillis() - startTime).coerceAtLeast(0L)
+            firstMoveThinkTimeMs = (now - startTime).coerceAtLeast(0L)
         }
+        currentPlyThinkTimeMs = (now - plyTurnStartedAt).coerceAtLeast(0L)
 
         positionBeforePlayerMove = state.board.fen
         lastMoveBeforePlayerMove = state.lastMove
@@ -1166,7 +1458,16 @@ class TrainingViewModel(
 
         currentJob?.cancel()
         currentJob = viewModelScope.launch {
-            processUserMove(PendingMoveCheck(state, move, previousThinkMs, System.currentTimeMillis()))
+            processUserMove(
+                PendingMoveCheck(
+                    before = state,
+                    move = move,
+                    previousThinkMs = previousThinkMs,
+                    previousPlyTurnStartedAt = previousPlyTurnStartedAt,
+                    previousPlyThinkMs = previousPlyThinkMs,
+                    startedAt = now
+                )
+            )
         }
     }
 
@@ -1191,18 +1492,22 @@ class TrainingViewModel(
         wasCapture: Boolean,
         unlockInput: Boolean = false
     ) {
-        soundCounter++
+        val latest = _uiState.value
+        val stillPaused = latest.isPaused || pauseStartedAt != null
         val sound = when {
             newBoard.isKingAttacked -> TrainingSoundEvent.CHECK
             wasCapture -> TrainingSoundEvent.CAPTURE
             else -> TrainingSoundEvent.MOVE
         }
-        _uiState.value = _uiState.value.copy(
+        if (!stillPaused) {
+            soundCounter++
+        }
+        _uiState.value = latest.copy(
             board = newBoard,
             lastMove = movePair,
             arrows = emptyList(),
-            isInputLocked = !unlockInput,
-            soundEvent = sound,
+            isInputLocked = !unlockInput || stillPaused,
+            soundEvent = if (stillPaused) latest.soundEvent else sound,
             soundEventId = soundCounter
         )
     }
@@ -1219,6 +1524,7 @@ class TrainingViewModel(
         val check = pendingCheck ?: return
         if (!_uiState.value.checkUnavailable || _uiState.value.isLoading) return
         _uiState.value = _uiState.value.copy(checkUnavailable = false)
+        currentJob?.cancel()
         currentJob = viewModelScope.launch { processUserMove(check) }
     }
 
@@ -1226,8 +1532,11 @@ class TrainingViewModel(
         val check = pendingCheck ?: return
         if (!_uiState.value.checkUnavailable || _uiState.value.isLoading) return
         pendingCheck = null
-        startTime += (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
+        val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
+        startTime += checkElapsed
+        plyTurnStartedAt = check.previousPlyTurnStartedAt + checkElapsed
         firstMoveThinkTimeMs = check.previousThinkMs
+        currentPlyThinkTimeMs = check.previousPlyThinkMs
         // Restore the pre-move board and its hint without replaying an old sound.
         _uiState.value = check.before.copy(soundEvent = null, soundEventId = soundCounter)
     }
@@ -1236,6 +1545,7 @@ class TrainingViewModel(
         val fenBefore = check.before.board.fen
         val move = check.move
         val userUci = ChessMoveUtils.moveToUci(move)
+        val moveIndexBeforeCheck = currentMoveIndex
 
         val expected = targetSequence.getOrNull(currentMoveIndex)?.lowercase()
         val isExactExpected = expected != null && userUci == expected
@@ -1263,7 +1573,9 @@ class TrainingViewModel(
                 return
             }
             pendingCheck = null
-            startTime += (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
+            val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
+            startTime += checkElapsed
+            plyTurnStartedAt += checkElapsed
             recordedMoves.add(userUci)
             if (quality == TrainingMoveQuality.BEST || quality == TrainingMoveQuality.EXCELLENT) {
                 val remainingPlies = (targetSequence.size - currentMoveIndex - 1).coerceAtLeast(0)
@@ -1274,6 +1586,7 @@ class TrainingViewModel(
                         maxPlies = remainingPlies.coerceAtMost(4)
                     )
                     if (continuation.size >= 2) {
+                        val previousSequence = targetSequence.toList()
                         // Перестраиваем остаток последовательности под сильный альтернативный ход игрока
                         val prefix = targetSequence.take(currentMoveIndex) + userUci
                         targetSequence.clear()
@@ -1282,18 +1595,27 @@ class TrainingViewModel(
                         val totalSteps = ((targetSequence.size + 1) / 2).coerceAtLeast(1)
 
                         delay(HUMAN_REACTION_DELAY_MS)
-                        val oppUci = targetSequence[currentMoveIndex]
-                        val applied = makeOpponentMove(oppUci)
+                        val oppUci = targetSequence.getOrNull(currentMoveIndex)
+                        val applied = oppUci != null && makeOpponentMove(oppUci)
+                        if (!applied) {
+                            if (_uiState.value.board.isMated) {
+                                handleSuccess("Мат! Задача решена!")
+                            } else {
+                                rollbackCorruptedOpponentStep(check, moveIndexBeforeCheck, previousSequence)
+                            }
+                            return
+                        }
                         currentMoveIndex++
 
-                        if (!applied || currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
+                        if (currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
                             handleSuccess("Отличный альтернативный ход!")
                         } else {
                             val nextStep = (currentMoveIndex / 2) + 1
-                            _uiState.value = _uiState.value.copy(
+                            val latest = _uiState.value
+                            _uiState.value = latest.copy(
                                 currentStepNumber = nextStep,
                                 totalPlayerSteps = totalSteps,
-                                feedbackMessage = "Сильный ход! Найдите продолжение."
+                                feedbackMessage = if (latest.isPaused) latest.feedbackMessage else "Сильный ход! Найдите продолжение."
                             )
                         }
                         return
@@ -1314,17 +1636,26 @@ class TrainingViewModel(
         if (targetSequence.isNotEmpty() && currentMoveIndex < targetSequence.size && !_uiState.value.board.isMated) {
             delay(HUMAN_REACTION_DELAY_MS)
 
-            val opponentMoveUci = targetSequence[currentMoveIndex]
-            val applied = makeOpponentMove(opponentMoveUci)
+            val opponentMoveUci = targetSequence.getOrNull(currentMoveIndex)
+            val applied = opponentMoveUci != null && makeOpponentMove(opponentMoveUci)
+            if (!applied) {
+                if (_uiState.value.board.isMated) {
+                    handleSuccess("Мат! Задача решена!")
+                } else {
+                    rollbackCorruptedOpponentStep(check, moveIndexBeforeCheck, previousSequence = null)
+                }
+                return
+            }
             currentMoveIndex++
 
-            if (!applied || currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
+            if (currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
                 handleSuccess("Комбинация завершена!")
             } else {
                 val nextStep = (currentMoveIndex / 2) + 1
-                _uiState.value = _uiState.value.copy(
+                val latest = _uiState.value
+                _uiState.value = latest.copy(
                     currentStepNumber = nextStep,
-                    feedbackMessage = "Верно. Найдите продолжение."
+                    feedbackMessage = if (latest.isPaused) latest.feedbackMessage else "Верно. Найдите продолжение."
                 )
             }
         } else {
@@ -1337,6 +1668,47 @@ class TrainingViewModel(
         }
     }
 
+    private fun rollbackCorruptedOpponentStep(
+        check: PendingMoveCheck,
+        previousMoveIndex: Int,
+        previousSequence: List<String>?
+    ) {
+        if (previousSequence != null) {
+            targetSequence.clear()
+            targetSequence.addAll(previousSequence)
+        }
+        if (recordedMoves.isNotEmpty()) {
+            recordedMoves.removeAt(recordedMoves.lastIndex)
+        }
+        currentMoveIndex = previousMoveIndex
+        pendingCheck = null
+        val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
+        startTime += checkElapsed
+        plyTurnStartedAt = check.previousPlyTurnStartedAt + checkElapsed
+        firstMoveThinkTimeMs = check.previousThinkMs
+        currentPlyThinkTimeMs = check.previousPlyThinkMs
+        positionBeforePlayerMove = check.before.board.fen
+        lastMoveBeforePlayerMove = check.before.lastMove
+        val latest = _uiState.value
+        val pausedNow = latest.isPaused || pauseStartedAt != null
+        _uiState.value = check.before.copy(
+            isPaused = pausedNow,
+            isInputLocked = pausedNow,
+            soundEvent = null,
+            soundEventId = soundCounter,
+            feedbackMessage = if (pausedNow) {
+                "Пауза — позиция и подсказки сохранены"
+            } else {
+                "Не удалось применить ответ соперника — пропустите или перезапустите задачу."
+            }
+        )
+    }
+
+    internal fun overrideTargetSequenceForTest(moves: List<String>) {
+        targetSequence.clear()
+        targetSequence.addAll(moves)
+    }
+
     /**
      * Запрашивает у движка чётное число полуходов после альтернативного хода игрока:
      * `[ответ_соперника, добивающий_ход_игрока, ...]`, чтобы финал остался за игроком.
@@ -1347,9 +1719,9 @@ class TrainingViewModel(
     ): List<String> = withContext(Dispatchers.IO) {
         if (maxPlies < 2) return@withContext emptyList()
         try {
-            val engine = container.chessEngine
+            val engine = verificationEngine
             if (!engine.init()) return@withContext emptyList()
-            val line = engine.getBestMoveWithLine(fenAfterUserMove, 10) ?: return@withContext emptyList()
+            val line = engine.getBestMoveWithLine(fenAfterUserMove, VERIFICATION_DEPTH) ?: return@withContext emptyList()
             val validated = normalizeSequenceToUci(fenAfterUserMove, line.principalVariation.take(maxPlies))
             if (validated.size < 2) return@withContext emptyList()
             if (validated.size % 2 == 0) validated else validated.dropLast(1)
@@ -1379,6 +1751,8 @@ class TrainingViewModel(
             wasCapture = wasCapture,
             unlockInput = true
         )
+        plyTurnStartedAt = pauseStartedAt ?: System.currentTimeMillis()
+        currentPlyThinkTimeMs = null
         return true
     }
 
@@ -1391,15 +1765,17 @@ class TrainingViewModel(
         val exercise = currentExercise
         val user = currentUser
 
-        // Детектор импульсивного первого хода («игры руками» без расчёта ответа соперника)
-        val thinkMs = firstMoveThinkTimeMs
+        // Детектор импульсивного хода («игры руками» без расчёта ответа соперника на любом ходу)
+        val isFirstMoveOfPuzzle = currentMoveIndex == 0
+        val plyThinkMs = currentPlyThinkTimeMs ?: if (isFirstMoveOfPuzzle) firstMoveThinkTimeMs else null
         val activeMode = _uiState.value.mode
-        val wasImpulsiveFirstMove = isFirstMistakeOnExercise &&
+        val wasImpulsiveMistake = isFirstMistakeOnExercise &&
             TrainingRatingCalculator.isImpulsiveMistake(
-                firstMoveThinkMs = thinkMs,
+                firstMoveThinkMs = firstMoveThinkTimeMs,
                 exercise = exercise,
-                isFirstMoveOfPuzzle = currentMoveIndex == 0,
-                mode = activeMode
+                isFirstMoveOfPuzzle = isFirstMoveOfPuzzle,
+                mode = activeMode,
+                currentPlyThinkMs = plyThinkMs
             )
 
         attemptMistakeCount++
@@ -1407,8 +1783,8 @@ class TrainingViewModel(
 
         // Тренерская диагностика дисциплины расчёта
         lastMistakeCoachingNote = when {
-            wasImpulsiveFirstMove && thinkMs != null -> {
-                val secs = String.format(java.util.Locale.US, "%.1f", thinkMs / 1000.0)
+            wasImpulsiveMistake && plyThinkMs != null -> {
+                val secs = String.format(java.util.Locale.US, "%.1f", plyThinkMs / 1000.0)
                 "Поспешный ход ($secs с)! Сначала проверьте шахи, взятия и лучший ответ соперника."
             }
             attemptMistakeCount >= 2 -> {
@@ -1441,18 +1817,20 @@ class TrainingViewModel(
 
         if (activeMode is TrainingMode.SmartSession) {
             smartSessionNetElo += (appliedDelta ?: 0)
-            if (wasImpulsiveFirstMove) {
+            if (wasImpulsiveMistake) {
                 smartSessionImpulsiveCount++
             }
+            setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
         }
 
         val updatedNet = stats.netRatingDelta + (appliedDelta ?: 0)
-        val updatedImpulsive = if (wasImpulsiveFirstMove) stats.impulsiveMistakes + 1 else stats.impulsiveMistakes
+        val updatedImpulsive = if (wasImpulsiveMistake) stats.impulsiveMistakes + 1 else stats.impulsiveMistakes
         soundCounter++
         _uiState.value = _uiState.value.copy(
             isInputLocked = true,
             isAnimatingPunishment = true,
             lastRatingDelta = appliedDelta,
+            sessionStepStatuses = if (activeMode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else _uiState.value.sessionStepStatuses,
             sessionStats = stats.copy(
                 failed = stats.failed + 1,
                 impulsiveMistakes = updatedImpulsive,
@@ -1467,7 +1845,7 @@ class TrainingViewModel(
         if (shouldSaveFirstFailedAttempt || appliedDelta != null) {
             runCatching {
                 if (shouldSaveFirstFailedAttempt) {
-                    saveAttempt(solved = false, wasImpulsive = wasImpulsiveFirstMove)
+                    saveAttempt(solved = false, wasImpulsive = wasImpulsiveMistake)
                     completedRatedSittings++
                 }
                 if (appliedDelta != null) {
@@ -1476,6 +1854,9 @@ class TrainingViewModel(
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 Log.e(TAG, "Error saving failed attempt", e)
+                _uiState.value = _uiState.value.copy(
+                    saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
+                )
             }
         }
 
@@ -1485,7 +1866,7 @@ class TrainingViewModel(
         }
 
         try {
-            val engine = container.chessEngine
+            val engine = verificationEngine
             if (!engine.init()) {
                 fallbackMistakeHandling(fenBefore, userMove)
                 return
@@ -1499,11 +1880,11 @@ class TrainingViewModel(
             }
 
             val punishmentLineObj = withContext(Dispatchers.IO) {
-                engine.getBestMoveWithLine(boardAfterPlayer.fen, 10)
+                engine.getBestMoveWithLine(boardAfterPlayer.fen, VERIFICATION_DEPTH)
             }
 
             val bestMoveLineObj = withContext(Dispatchers.IO) {
-                engine.getBestMoveWithLine(fenBefore, 10)
+                engine.getBestMoveWithLine(fenBefore, VERIFICATION_DEPTH)
             }
 
             if (punishmentLineObj == null || bestMoveLineObj == null) {
@@ -1558,7 +1939,19 @@ class TrainingViewModel(
         }
 
         delay(PUNISHMENT_DISPLAY_MS)
-        resetToPosition(positionBeforePlayerMove, keepAnalysis = true)
+        if (attemptMistakeCount >= MAX_WRONG_ATTEMPTS_PER_PUZZLE) {
+            val shouldSaveFail = !failedAttemptSaved && !isCurrentDailyAlreadySolved
+            if (shouldSaveFail) {
+                failedAttemptSaved = true
+            }
+            revealRemainingSolutionSuspend(
+                headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
+                finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
+                saveFailRecord = shouldSaveFail
+            )
+        } else {
+            resetToPosition(positionBeforePlayerMove, keepAnalysis = true)
+        }
     }
 
     private suspend fun animatePunishmentLine(startBoard: Board, moves: List<String>) {
@@ -1591,13 +1984,13 @@ class TrainingViewModel(
 
     private suspend fun fallbackMistakeHandling(fenBefore: String, userMove: Move) {
         try {
-            val engine = container.chessEngine
+            val engine = verificationEngine
             if (engine.init()) {
                 val boardAfterPlayer = Board()
                 boardAfterPlayer.loadFromFen(fenBefore)
                 if (boardAfterPlayer.doMove(userMove)) {
                     val punishmentUci = withContext(Dispatchers.IO) {
-                        engine.getBestMove(boardAfterPlayer.fen, 10)
+                        engine.getBestMove(boardAfterPlayer.fen, VERIFICATION_DEPTH)
                     }
 
                     val arrow = punishmentUci?.let { createArrowFromUci(it, Color(0xAAF44336)) }
@@ -1631,7 +2024,19 @@ class TrainingViewModel(
         }
 
         delay(PUNISHMENT_DISPLAY_MS)
-        resetToPosition(fenBefore, keepAnalysis = false)
+        if (attemptMistakeCount >= MAX_WRONG_ATTEMPTS_PER_PUZZLE) {
+            val shouldSaveFail = !failedAttemptSaved && !isCurrentDailyAlreadySolved
+            if (shouldSaveFail) {
+                failedAttemptSaved = true
+            }
+            revealRemainingSolutionSuspend(
+                headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
+                finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
+                saveFailRecord = shouldSaveFail
+            )
+        } else {
+            resetToPosition(fenBefore, keepAnalysis = false)
+        }
     }
 
     private fun resetToPosition(fen: String, keepAnalysis: Boolean) {
@@ -1640,6 +2045,7 @@ class TrainingViewModel(
         board.loadFromFen(fen)
 
         val prev = _uiState.value
+        val stillPaused = prev.isPaused || pauseStartedAt != null
         val keptExplanation = if (keepAnalysis) {
             prev.currentMistakeAnalysis?.explanation
                 ?.let { cleanEvaluationText(it) }
@@ -1663,14 +2069,16 @@ class TrainingViewModel(
         _uiState.value = prev.copy(
             board = board,
             lastMove = lastMoveBeforePlayerMove,
-            isInputLocked = false,
+            isInputLocked = stillPaused,
             isAnimatingPunishment = false,
             arrows = emptyList(),
             punishmentAnimationStep = 0,
             currentMistakeAnalysis = if (keepAnalysis) prev.currentMistakeAnalysis else null,
             showBetterMoveHint = if (keepAnalysis) prev.showBetterMoveHint else false,
-            feedbackMessage = prompt
+            feedbackMessage = if (stillPaused) "Пауза — позиция и подсказки сохранены" else prompt
         )
+        plyTurnStartedAt = pauseStartedAt ?: System.currentTimeMillis()
+        currentPlyThinkTimeMs = null
     }
 
     // ================================================================
@@ -1726,31 +2134,45 @@ class TrainingViewModel(
         onUserUpdatedCallback?.invoke(updated)
     }
 
+    private fun captureAttemptSnapshot(timeSpentSeconds: Int? = null): AttemptSnapshot? {
+        val userId = currentUser?.id ?: return null
+        val exerciseId = currentExercise?.id ?: return null
+        val elapsed = timeSpentSeconds ?: effectiveElapsedSeconds()
+        return AttemptSnapshot(
+            userId = userId,
+            exerciseId = exerciseId,
+            rawUciMoves = recordedMoves.toList(),
+            hintUsage = maxHintUsed,
+            retryCount = attemptMistakeCount.coerceAtLeast(0),
+            firstMoveThinkMs = firstMoveThinkTimeMs,
+            timeSpentSeconds = elapsed
+        )
+    }
+
     private suspend fun saveAttempt(
         solved: Boolean,
         solutionRevealed: Boolean = false,
-        wasImpulsive: Boolean = false
+        wasImpulsive: Boolean = false,
+        snapshot: AttemptSnapshot? = captureAttemptSnapshot()
     ) {
-        val userId = currentUser?.id ?: return
-        val exerciseId = currentExercise?.id ?: return
+        val data = snapshot ?: return
         val now = System.currentTimeMillis()
-        val timeSpent = ((now - startTime) / 1000).toInt().coerceAtLeast(0)
 
         val taggedMoves = AttemptMetadata.buildTaggedMoves(
-            rawUciMoves = recordedMoves,
-            hintUsage = maxHintUsed,
-            retryCount = if (solved) attemptMistakeCount else attemptMistakeCount.coerceAtLeast(0),
-            firstMoveThinkMs = firstMoveThinkTimeMs,
+            rawUciMoves = data.rawUciMoves,
+            hintUsage = data.hintUsage,
+            retryCount = data.retryCount,
+            firstMoveThinkMs = data.firstMoveThinkMs,
             solutionRevealed = solutionRevealed,
             wasImpulsive = wasImpulsive
         )
 
         val attempt = ExerciseAttempt(
             id = null,
-            userId = userId,
-            exerciseId = exerciseId,
+            userId = data.userId,
+            exerciseId = data.exerciseId,
             solved = solved,
-            timeSpentSeconds = timeSpent,
+            timeSpentSeconds = data.timeSpentSeconds,
             movesMade = taggedMoves,
             attemptedAt = now
         )
@@ -1760,10 +2182,9 @@ class TrainingViewModel(
     /**
      * Пересчитывает состояние SM-2/Лейтнера для текущей задачи и счётчик подошедших повторов.
      */
-    private suspend fun refreshCardAndDueCount(): ReviewCardState? {
+    private suspend fun refreshCardAndDueCount(targetExercise: Exercise? = currentExercise): ReviewCardState? {
         val userId = currentUser?.id ?: return null
-        val exercise = currentExercise
-        val exerciseId = exercise?.id
+        val exerciseId = targetExercise?.id
         return try {
             val now = System.currentTimeMillis()
             val accessible = container.exerciseRepository.findAccessibleByUserId(userId)
@@ -1778,7 +2199,7 @@ class TrainingViewModel(
                 schedule[id] ?: SpacedRepetitionScheduler.computeCardState(
                     id,
                     attempts.filter { it.exerciseId == id },
-                    exercise
+                    targetExercise
                 )
             }
             _uiState.value = _uiState.value.copy(
@@ -1799,6 +2220,7 @@ class TrainingViewModel(
 
     fun onShowBetterMoveClicked() {
         val state = _uiState.value
+        if (state.isPaused) return
         val analysis = state.currentMistakeAnalysis ?: return
         val betterMove = analysis.betterMoveInfo ?: return
         if (state.betterMoveShown) return
@@ -1881,7 +2303,7 @@ class TrainingViewModel(
             0
         }
 
-        val solveSeconds = ((System.currentTimeMillis() - startTime) / 1000).toInt().coerceIn(1, 600)
+        val solveSeconds = effectiveElapsedSeconds().coerceIn(1, 600)
         val activeMode = _uiState.value.mode
         val isCleanFirstTry = !attemptFailed && maxHintUsed == HintUsage.NONE && !isCurrentDailyAlreadySolved
 
@@ -1895,9 +2317,17 @@ class TrainingViewModel(
             }
             if (isCleanFirstTry) {
                 smartSessionCleanCount++
-            } else if (attemptFailed || usedFullHint) {
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.CLEAN)
+            } else if (usedFullHint) {
                 smartSessionFailedCount++
                 exercise?.tacticalPattern?.displayName?.let { smartSessionMissedPatterns.add(it) }
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
+            } else if (attemptFailed) {
+                smartSessionFailedCount++
+                exercise?.tacticalPattern?.displayName?.let { smartSessionMissedPatterns.add(it) }
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.SOLVED_WITH_ASSIST)
+            } else {
+                setCurrentSmartSessionStepStatus(SmartSessionStepStatus.SOLVED_WITH_ASSIST)
             }
         }
 
@@ -1906,6 +2336,7 @@ class TrainingViewModel(
         val countsForStreak = !attemptFailed && !usedFullHint && !isCurrentDailyAlreadySolved
         val newStreak = if (countsForStreak) stats.currentStreak + 1 else stats.currentStreak
         val newBestStreak = maxOf(stats.bestStreak, newStreak)
+        val countFullHintAsFailInStats = usedFullHint && !failedAttemptSaved && !isCurrentDailyAlreadySolved
 
         val cognitiveNote = if (exercise != null) {
             TrainingSessionPlanner.formatCognitiveModeFeedback(
@@ -1937,8 +2368,13 @@ class TrainingViewModel(
             reviewStepIndex = (postReview.first.size - 1).coerceAtLeast(0),
             solutionSanLine = postReview.second.ifBlank { null },
             postSolveExplanation = postReview.third,
+            sessionCleanCount = if (activeMode is TrainingMode.SmartSession) smartSessionCleanCount else _uiState.value.sessionCleanCount,
+            sessionFailedCount = if (activeMode is TrainingMode.SmartSession) smartSessionFailedCount else _uiState.value.sessionFailedCount,
+            sessionSkippedCount = if (activeMode is TrainingMode.SmartSession) smartSessionSkippedCount else _uiState.value.sessionSkippedCount,
+            sessionStepStatuses = if (activeMode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else _uiState.value.sessionStepStatuses,
             sessionStats = stats.copy(
-                solved = stats.solved + 1,
+                solved = if (usedFullHint) stats.solved else stats.solved + 1,
+                failed = if (countFullHintAsFailInStats) stats.failed + 1 else stats.failed,
                 cleanFirstTrySolved = if (isCleanFirstTry) stats.cleanFirstTrySolved + 1 else stats.cleanFirstTrySolved,
                 currentStreak = newStreak,
                 bestStreak = newBestStreak,
@@ -1946,14 +2382,24 @@ class TrainingViewModel(
             ),
             currentMistakeAnalysis = null,
             showBetterMoveHint = false,
-            soundEvent = TrainingSoundEvent.SOLVED,
+            soundEvent = if (usedFullHint) TrainingSoundEvent.MOVE else TrainingSoundEvent.SOLVED,
             soundEventId = soundCounter
         )
 
         // Самостоятельное решение (без готовой стрелки) сохраняется как solved = true,
-        // а подсказка готовым ходом — как нерешённая попытка (коробка 0, повтор через 10 мин)
+        // а подсказка готовым ходом — как нерешённая попытка (коробка 0, повтор через 10 мин).
+        // Снимок попытки фиксируется синхронно до запуска корутины, чтобы быстрый переход
+        // к следующей задаче (`loadNextExercise`) не очистил ходы и `currentExercise`.
         val markAsSolvedInDb = !usedFullHint && !isCurrentDailyAlreadySolved
         val markFullHintForReview = usedFullHint && !isCurrentDailyAlreadySolved && !failedAttemptSaved
+        if (markFullHintForReview) {
+            failedAttemptSaved = true
+        }
+        val attemptSnapshot = captureAttemptSnapshot(timeSpentSeconds = solveSeconds)
+        val hadAttemptMistake = attemptFailed
+        val wasCleanSolve = !hadAttemptMistake && maxHintUsed == HintUsage.NONE
+        val wasDailyReplay = isCurrentDailyAlreadySolved
+        val targetExerciseId = exercise?.id
 
         viewModelScope.launch {
             try {
@@ -1961,25 +2407,24 @@ class TrainingViewModel(
                     updateRating(ratingDelta)
                 }
                 if (markAsSolvedInDb) {
-                    saveAttempt(solved = true)
-                    if (!attemptFailed) {
+                    saveAttempt(solved = true, snapshot = attemptSnapshot)
+                    if (!hadAttemptMistake && currentExercise?.id == targetExerciseId) {
                         completedRatedSittings++
                     }
                     // В глобальную успешность задачи засчитываем только чистое решение с 1-й попытки без подсказок
-                    if (!attemptFailed && maxHintUsed == HintUsage.NONE) {
-                        exercise?.id?.let { id ->
-                            container.exerciseRepository.incrementTimesSolved(id)
-                        }
+                    if (wasCleanSolve && targetExerciseId != null) {
+                        container.exerciseRepository.incrementTimesSolved(targetExerciseId)
                     }
                 } else if (markFullHintForReview) {
-                    failedAttemptSaved = true
-                    saveAttempt(solved = false)
-                    completedRatedSittings++
+                    saveAttempt(solved = false, snapshot = attemptSnapshot)
+                    if (currentExercise?.id == targetExerciseId) {
+                        completedRatedSittings++
+                    }
                 }
 
-                if (!isCurrentDailyAlreadySolved) {
-                    val updatedCard = refreshCardAndDueCount()
-                    if (updatedCard != null && _uiState.value.isSolved && currentExercise?.id == exercise?.id) {
+                if (!wasDailyReplay) {
+                    val updatedCard = refreshCardAndDueCount(targetExercise = exercise)
+                    if (updatedCard != null && _uiState.value.isSolved && currentExercise?.id == targetExerciseId) {
                         val scheduleNote = SpacedRepetitionScheduler.formatNextIntervalNote(updatedCard)
                         _uiState.value = _uiState.value.copy(
                             nextReviewNote = scheduleNote
@@ -1990,6 +2435,11 @@ class TrainingViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error saving training success", e)
+                if (currentExercise?.id == targetExerciseId) {
+                    _uiState.value = _uiState.value.copy(
+                        saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
+                    )
+                }
             }
         }
     }
@@ -2208,9 +2658,12 @@ class TrainingViewModel(
         analysisJob = viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val engine = container.chessEngine
+                    val engine = verificationEngine
                     if (!engine.init()) return@withContext null
-                    engine.getBestMoveWithLine(fen, FREE_ANALYSIS_DEPTH)
+                    val depth = runCatching {
+                        EngineAnalysisProfile.interactiveDepth(container.engineSettingsRepository.getSettings())
+                    }.getOrDefault(FREE_ANALYSIS_DEPTH)
+                    engine.getBestMoveWithLine(fen, depth)
                 }
 
                 val latest = _uiState.value

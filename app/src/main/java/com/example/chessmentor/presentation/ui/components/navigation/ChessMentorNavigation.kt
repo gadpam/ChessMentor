@@ -4,9 +4,6 @@ package com.example.chessmentor.presentation.ui.components.navigation
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Badge
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,25 +11,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import com.example.chessmentor.R
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.entity.ChessColor
+import com.example.chessmentor.domain.entity.Game
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.session.SessionState
+import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.StatsPeriod
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.domain.usecase.LoginUserUseCase
 import com.example.chessmentor.domain.usecase.RegisterUserUseCase
 import androidx.compose.animation.AnimatedContent
-import com.example.chessmentor.presentation.ui.components.SkeletonBox
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.chessmentor.presentation.ui.components.screen.AuthScreen
 import com.example.chessmentor.presentation.ui.components.screen.DashboardScreen
 import com.example.chessmentor.presentation.ui.components.screen.EngineSettingsScreen
@@ -66,10 +69,12 @@ fun ChessMentorApp(
     var pendingTrainingModeKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingGamesSearchQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingGamesColorKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingGamesPeriodKey by rememberSaveable { mutableStateOf<String?>(null) }
     var trainingReturnScreen by rememberSaveable { mutableStateOf<String?>(null) }
     var uploadReturnScreen by rememberSaveable { mutableStateOf("games") }
     var summaryReturnScreen by rememberSaveable { mutableStateOf("games") }
     var engineSettingsReturnScreen by rememberSaveable { mutableStateOf("upload") }
+    var settingsReturnScreen by rememberSaveable { mutableStateOf("home") }
     var isLoading by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf("") }
     var dueReviewCount by remember { mutableStateOf(0) }
@@ -121,6 +126,7 @@ fun ChessMentorApp(
                 target
             }
             "upload" -> uploadReturnScreen
+            "settings" -> settingsReturnScreen.takeIf { it in setOf("home", "games", "stats") } ?: "home"
             "engine_settings" -> {
                 engineSettingsReturnScreen
                     .takeIf { it in setOf("upload", "settings", "home", "games") }
@@ -138,11 +144,21 @@ fun ChessMentorApp(
 
     Scaffold(
         topBar = {
-            if (currentScreen != "training") ChessMentorTopBar(
-                currentScreen = currentScreen,
-                currentUser = currentUser,
-                onNavigateBack = ::handleNavigateBack
-            )
+            if (currentUser != null && currentScreen !in setOf("training", "game_view")) {
+                ChessMentorTopBar(
+                    currentScreen = currentScreen,
+                    currentUser = currentUser,
+                    onNavigateBack = ::handleNavigateBack,
+                    onOpenSettings = if (currentScreen in setOf("games", "stats")) {
+                        {
+                            settingsReturnScreen = currentScreen
+                            currentScreen = "settings"
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
         },
         bottomBar = {
             if (currentUser != null && currentScreen !in setOf("training", "game_view", "engine_settings")) {
@@ -152,6 +168,9 @@ fun ChessMentorApp(
                     onNavigate = { target ->
                         if (currentScreen == "game_view") {
                             boardViewModel.dismissEngineLine()
+                        }
+                        if (target != "training") {
+                            pendingTrainingModeKey = null
                         }
                         trainingReturnScreen = null
                         summaryReturnScreen = "games"
@@ -166,10 +185,14 @@ fun ChessMentorApp(
             paddingValues = paddingValues,
             currentScreen = currentScreen,
             isRestoringSession = sessionState is SessionState.Restoring && currentUser == null,
+            dueReviewCount = dueReviewCount,
             pendingTrainingModeKey = pendingTrainingModeKey,
             pendingGamesSearchQuery = pendingGamesSearchQuery,
             pendingGamesColor = pendingGamesColorKey?.let { key ->
                 ChessColor.entries.firstOrNull { it.name == key }
+            },
+            pendingGamesPeriod = pendingGamesPeriodKey?.let { key ->
+                StatsPeriod.entries.firstOrNull { it.name == key }
             },
             currentUser = currentUser,
             gameViewModel = gameViewModel,
@@ -187,9 +210,13 @@ fun ChessMentorApp(
                 if (next == "upload" && currentScreen in setOf("games", "home", "stats", "training")) {
                     uploadReturnScreen = currentScreen
                 }
+                if (next == "settings" && currentScreen in setOf("home", "games", "stats")) {
+                    settingsReturnScreen = currentScreen
+                }
                 currentScreen = next
                 Log.d(TAG, "Screen changed to: $next")
             },
+            onSetSummaryReturn = { summaryReturnScreen = it },
             onOpenEngineSettings = { fromScreen ->
                 engineSettingsReturnScreen = fromScreen
                 currentScreen = "engine_settings"
@@ -201,7 +228,7 @@ fun ChessMentorApp(
                     ?: "upload"
             },
             onOpenTrainingWithMode = { mode ->
-                if (mode !is TrainingMode.FromGame) {
+                if (mode !is TrainingMode.FromGame && mode !is TrainingMode.SkillTransfer) {
                     trainingReturnScreen = null
                 }
                 pendingTrainingModeKey = mode.routeKey
@@ -217,6 +244,13 @@ fun ChessMentorApp(
                 ).routeKey
                 currentScreen = "training"
                 Log.d(TAG, "Open game mistake training: game=$gameId move=$focusMoveNumber from=$fromScreen")
+            },
+            onOpenGameSkillTransfer = { fromScreen, transferMode ->
+                boardViewModel.dismissEngineLine()
+                trainingReturnScreen = fromScreen
+                pendingTrainingModeKey = transferMode.routeKey
+                currentScreen = "training"
+                Log.d(TAG, "Open skill transfer training: mode=${transferMode.routeKey} from=$fromScreen")
             },
             onLeaveTraining = ::handleNavigateBack,
             onNavigateBack = ::handleNavigateBack,
@@ -234,15 +268,17 @@ fun ChessMentorApp(
             onTrainingModeConsumed = {
                 pendingTrainingModeKey = null
             },
-            onOpenGamesWithFilter = { query, color ->
+            onOpenGamesWithFilter = { query, color, period ->
                 pendingGamesSearchQuery = query
                 pendingGamesColorKey = color?.name
+                pendingGamesPeriodKey = period.name
                 currentScreen = "games"
-                Log.d(TAG, "Open games library filtered by query='$query' color=$color")
+                Log.d(TAG, "Open games library filtered by query='$query' color=$color period=$period")
             },
             onGamesFilterConsumed = {
                 pendingGamesSearchQuery = null
                 pendingGamesColorKey = null
+                pendingGamesPeriodKey = null
             },
             onOpenGameSummaryById = { fromScreen, gameId ->
                 val cached = gameViewModel.userGames.firstOrNull { it.id == gameId }
@@ -257,6 +293,27 @@ fun ChessMentorApp(
                             summaryReturnScreen = fromScreen
                             gameViewModel.selectGame(loaded)
                             currentScreen = "summary"
+                        }
+                    }
+                }
+            },
+            onOpenGameAtMove = { fromScreen, gameId, moveIndex ->
+                val openLoaded: (Game) -> Unit = { game ->
+                    summaryReturnScreen = fromScreen
+                    if (moveIndex != null && moveIndex >= 0) {
+                        boardViewModel.scheduleJumpToMove(gameId, moveIndex)
+                    }
+                    gameViewModel.selectGame(game)
+                    currentScreen = if (moveIndex != null && moveIndex >= 0) "game_view" else "summary"
+                }
+                val cached = gameViewModel.userGames.firstOrNull { it.id == gameId }
+                if (cached != null) {
+                    openLoaded(cached)
+                } else {
+                    coroutineScope.launch {
+                        val loaded = runCatching { container.gameRepository.findById(gameId) }.getOrNull()
+                        if (loaded != null) {
+                            openLoaded(loaded)
                         }
                     }
                 }
@@ -280,6 +337,7 @@ fun ChessMentorApp(
                 summaryReturnScreen = "games"
                 uploadReturnScreen = "games"
                 engineSettingsReturnScreen = "upload"
+                settingsReturnScreen = "home"
                 currentScreen = "home"
             },
             onMessageDismiss = { message = "" },
@@ -367,53 +425,80 @@ fun ChessMentorApp(
 private fun ChessMentorTopBar(
     currentScreen: String,
     currentUser: User?,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null
 ) {
+    val showBackButton = currentUser != null && currentScreen !in setOf("home", "games", "stats")
     TopAppBar(
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val res = when (currentScreen) {
-                    "games" -> R.drawable.ic_mentor_games
-                    "upload" -> R.drawable.ic_mentor_upload
-                    "game_view" -> R.drawable.ic_mentor_search
-                    "summary" -> R.drawable.ic_mentor_emoji_events
-                    "training" -> R.drawable.ic_mentor_training
-                    "stats" -> R.drawable.ic_mentor_statistics
-                    "settings" -> R.drawable.ic_mentor_settings
-                    "engine_settings" -> R.drawable.ic_mentor_settings
-                    else -> R.drawable.ic_mentor_home
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val showDecorativeIcon = fontScale < 1.3f && maxWidth >= 230.dp
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showDecorativeIcon) {
+                        val res = when (currentScreen) {
+                            "games" -> R.drawable.ic_mentor_games
+                            "upload" -> R.drawable.ic_mentor_upload
+                            "game_view" -> R.drawable.ic_mentor_search
+                            "summary" -> R.drawable.ic_mentor_emoji_events
+                            "training" -> R.drawable.ic_mentor_training
+                            "stats" -> R.drawable.ic_mentor_statistics
+                            "settings" -> R.drawable.ic_mentor_settings
+                            "engine_settings" -> R.drawable.ic_mentor_settings
+                            else -> R.drawable.ic_mentor_home
+                        }
+                        Icon(
+                            painter = painterResource(res),
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+
+                        Spacer(modifier = Modifier.width(12.dp))
+                    }
+
+                    Text(
+                        text = when (currentScreen) {
+                            "games" -> "Мои партии"
+                            "upload" -> "Загрузить партию"
+                            "game_view" -> "Разбор партии"
+                            "summary" -> "Сводка анализа"
+                            "training" -> "Тренировка"
+                            "stats" -> "Статистика"
+                            "settings" -> "Настройки"
+                            "engine_settings" -> "Настройки движка"
+                            else -> "Шахматный Ментор"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Icon(
-                    painter = painterResource(res),
-                    contentDescription = "Назад",
-                    modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Text(
-                    text = when (currentScreen) {
-                        "games" -> "Мои партии"
-                        "upload" -> "Загрузить партию"
-                        "game_view" -> "Разбор партии"
-                        "summary" -> "Сводка анализа"
-                        "training" -> "Тренировка"
-                        "stats" -> "Статистика"
-                        "settings" -> "Настройки"
-                        "engine_settings" -> "Настройки движка"
-                        else -> "Шахматный Ментор"
-                    },
-                    fontWeight = FontWeight.Bold
-                )
             }
         },
         navigationIcon = {
-            if (currentScreen != "home" && currentUser != null) {
-                IconButton(onClick = onNavigateBack) {
+            if (showBackButton) {
+                IconButton(
+                    onClick = onNavigateBack,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_mentor_arrow_back),
                         contentDescription = "Назад",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+        },
+        actions = {
+            if (onOpenSettings != null) {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_mentor_settings),
+                        contentDescription = "Открыть настройки",
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
@@ -430,16 +515,14 @@ private enum class MainTab(val screen: String, val label: String, val iconRes: I
     HOME("home", "Главная", R.drawable.ic_mentor_home),
     GAMES("games", "Партии", R.drawable.ic_mentor_games),
     TASKS("training", "Задачи", R.drawable.ic_mentor_training),
-    STATS("stats", "Статистика", R.drawable.ic_mentor_statistics),
-    SETTINGS("settings", "Настройки", R.drawable.ic_mentor_settings)
+    STATS("stats", "Статистика", R.drawable.ic_mentor_statistics)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChessMentorBottomBar(currentScreen: String, dueReviewCount: Int, onNavigate: (String) -> Unit) {
+internal fun ChessMentorBottomBar(currentScreen: String, dueReviewCount: Int = 0, onNavigate: (String) -> Unit) {
     val section = when (currentScreen) {
         "summary", "upload", "game_view" -> "games"
-        "settings", "engine_settings" -> "settings"
         else -> currentScreen
     }
     val measurer = rememberTextMeasurer()
@@ -461,29 +544,32 @@ internal fun ChessMentorBottomBar(currentScreen: String, dueReviewCount: Int, on
                     modifier = Modifier.weight(if (compact && !selected) 48f else widths[i].value),
                     icon = {
                         val iconPainter = painterResource(tab.iconRes)
-                        Box(Modifier.size(24.dp)) {
+                        BadgedBox(
+                            badge = {
+                                if (showBadge) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    ) {
+                                        Text(
+                                            text = if (dueReviewCount > 9) "9+" else dueReviewCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
                             Icon(
                                 painter = iconPainter,
                                 contentDescription = if (showLabel) null else tab.label,
+                                modifier = Modifier.size(24.dp),
                                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (showBadge) {
-                                Badge(
-                                    content = {
-                                        Text(
-                                            text = dueReviewCount.coerceAtMost(9).toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    },
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.align(Alignment.TopEnd)
-                                        .offset(x = 4.dp, y = -4.dp)
-                                )
-                            }
                         }
                     },
-                    label = if (showLabel) { { Text(tab.label, style = style, maxLines = 1) } } else null,
+                    label = if (showLabel) {
+                        { Text(tab.label, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    } else null,
                     selected = selected,
                     onClick = { onNavigate(tab.screen) }
                 )
@@ -497,9 +583,11 @@ private fun NavigationHost(
     paddingValues: PaddingValues,
     currentScreen: String,
     isRestoringSession: Boolean,
+    dueReviewCount: Int,
     pendingTrainingModeKey: String?,
     pendingGamesSearchQuery: String?,
     pendingGamesColor: ChessColor?,
+    pendingGamesPeriod: StatsPeriod?,
     currentUser: User?,
     gameViewModel: GameViewModel,
     boardViewModel: BoardViewModel,
@@ -513,18 +601,21 @@ private fun NavigationHost(
     loginEmail: String,
     loginPassword: String,
     onScreenChange: (String) -> Unit,
+    onSetSummaryReturn: (String) -> Unit,
     onOpenEngineSettings: (fromScreen: String) -> Unit,
     onCloseEngineSettings: () -> Unit,
     onOpenTrainingWithMode: (TrainingMode) -> Unit,
     onOpenGameMistakeTraining: (fromScreen: String, gameId: Long, focusMoveNumber: Int?) -> Unit,
+    onOpenGameSkillTransfer: (fromScreen: String, TrainingMode.SkillTransfer) -> Unit,
     onLeaveTraining: () -> Unit,
     onNavigateBack: () -> Unit,
     onReturnToGameFromTraining: (() -> Unit)?,
     onDueReviewCountChange: (Int) -> Unit,
     onTrainingModeConsumed: () -> Unit,
-    onOpenGamesWithFilter: (query: String, color: ChessColor?) -> Unit,
+    onOpenGamesWithFilter: (query: String, color: ChessColor?, period: StatsPeriod) -> Unit,
     onGamesFilterConsumed: () -> Unit,
     onOpenGameSummaryById: (fromScreen: String, gameId: Long) -> Unit,
+    onOpenGameAtMove: (fromScreen: String, gameId: Long, moveIndex: Int?) -> Unit,
     onUserUpdated: (User) -> Unit,
     onLogout: () -> Unit,
     onMessageDismiss: () -> Unit,
@@ -549,8 +640,21 @@ private fun NavigationHost(
         else -> null
     }
     val summaryState = key(reviewGameId) { rememberSaveableStateHolder() }
+    val libraryState = key(currentUser?.id) { rememberSaveableStateHolder() }
 
-    AnimatedContent(targetState = currentScreen) { targetState ->
+    AnimatedContent(
+        targetState = currentScreen,
+        transitionSpec = {
+            val chromeDiffers = (initialState in setOf("training", "game_view", "engine_settings")) !=
+                (targetState in setOf("training", "game_view", "engine_settings"))
+            if (chromeDiffers) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                fadeIn(tween(150)) togetherWith fadeOut(tween(100))
+            }
+        },
+        label = "navigationScreen"
+    ) { targetState ->
         when (targetState) {
             "home" -> {
             if (currentUser == null) {
@@ -588,29 +692,43 @@ private fun NavigationHost(
                     onNavigateToSmartSession = { onOpenTrainingWithMode(TrainingMode.SmartSession) },
                     onOpenEngineSettings = { onOpenEngineSettings("home") },
                     onOpenGame = { game ->
+                        onSetSummaryReturn("home")
                         gameViewModel.selectGame(game)
                         onScreenChange("summary")
                     },
-                    onNavigateToSettings = { onScreenChange("settings") }
+                    onNavigateToSettings = { onScreenChange("settings") },
+                    dueReviewCount = dueReviewCount,
+                    onNavigateToWeakPatterns = { onOpenTrainingWithMode(TrainingMode.WeakPatterns) },
+                    onAnalysisComplete = {
+                        onSetSummaryReturn("home")
+                        onScreenChange("summary")
+                    }
                 )
             }
         }
 
-        "games" -> GamesListScreen(
-            paddingValues = paddingValues,
-            gameViewModel = gameViewModel,
-            container = container,
-            onGameClick = { game ->
-                gameViewModel.selectGame(game)
-                onScreenChange("summary")
-            },
-            onNavigateToUpload = { onScreenChange("upload") },
-            onAnalysisComplete = { onScreenChange("summary") },
-            onOpenEngineSettings = { onOpenEngineSettings("games") },
-            initialSearchQuery = pendingGamesSearchQuery,
-            initialColorFilter = pendingGamesColor,
-            onInitialFilterConsumed = onGamesFilterConsumed
-        )
+        "games" -> libraryState.SaveableStateProvider("games") {
+            GamesListScreen(
+                paddingValues = paddingValues,
+                gameViewModel = gameViewModel,
+                container = container,
+                onGameClick = { game ->
+                    onSetSummaryReturn("games")
+                    gameViewModel.selectGame(game)
+                    onScreenChange("summary")
+                },
+                onNavigateToUpload = { onScreenChange("upload") },
+                onAnalysisComplete = {
+                    onSetSummaryReturn("games")
+                    onScreenChange("summary")
+                },
+                onOpenEngineSettings = { onOpenEngineSettings("games") },
+                initialSearchQuery = pendingGamesSearchQuery,
+                initialColorFilter = pendingGamesColor,
+                onInitialFilterConsumed = onGamesFilterConsumed,
+                initialPeriodFilter = pendingGamesPeriod
+            )
+        }
 
         "game_view" -> {
             val game = gameViewModel.selectedGame.value
@@ -628,7 +746,11 @@ private fun NavigationHost(
                     onPracticeMistake = { gameId, moveNumber ->
                         onOpenGameMistakeTraining("game_view", gameId, moveNumber)
                     },
-                    onNavigateBack = onNavigateBack
+                    onPracticeSimilarSkill = { transferMode ->
+                        onOpenGameSkillTransfer("game_view", transferMode)
+                    },
+                    onNavigateBack = onNavigateBack,
+                    exerciseRepository = container.exerciseRepository
                 )
             } else {
                 LaunchedEffect(Unit) {
@@ -659,20 +781,23 @@ private fun NavigationHost(
                     derivedStateOf { boardViewModel.getKeyMoments() }
                 }
 
-                summaryState.SaveableStateProvider("summary") {
-                    SummaryScreen(
-                        paddingValues = paddingValues,
-                        game = game,
-                        keyMoments = keyMoments,
-                        boardViewModel = boardViewModel,
-                        gameViewModel = gameViewModel,
-                        onReviewClick = {
-                            onScreenChange("game_view")
-                        },
-                        onPracticeGameMistakes = { gameId, focusMove ->
-                            onOpenGameMistakeTraining("summary", gameId, focusMove)
-                        }
-                    )
+                val summaryKey = "summary_${game.id ?: -1L}"
+                summaryState.SaveableStateProvider(summaryKey) {
+                    key(game.id) {
+                        SummaryScreen(
+                            paddingValues = paddingValues,
+                            game = game,
+                            keyMoments = keyMoments,
+                            boardViewModel = boardViewModel,
+                            gameViewModel = gameViewModel,
+                            onReviewClick = {
+                                onScreenChange("game_view")
+                            },
+                            onPracticeGameMistakes = { gameId, focusMove ->
+                                onOpenGameMistakeTraining("summary", gameId, focusMove)
+                            }
+                        )
+                    }
                 }
             } else {
                 LaunchedEffect(Unit) {
@@ -687,7 +812,10 @@ private fun NavigationHost(
             gameViewModel = gameViewModel,
             engineSettingsRepository = container.engineSettingsRepository,
             onGameUploaded = { },
-            onAnalysisComplete = { onScreenChange("summary") },
+            onAnalysisComplete = {
+                onSetSummaryReturn("games")
+                onScreenChange("summary")
+            },
             onOpenEngineSettings = { onOpenEngineSettings("upload") },
             onNavigateToLibrary = { onScreenChange("games") },
             onOpenExistingGame = { id -> onOpenGameSummaryById("upload", id) },
@@ -730,11 +858,14 @@ private fun NavigationHost(
                     onStartTraining = { mode ->
                         onOpenTrainingWithMode(mode)
                     },
-                    onOpenGamesLibrary = { query, color ->
-                        onOpenGamesWithFilter(query, color)
+                    onOpenGamesLibrary = { query, color, period ->
+                        onOpenGamesWithFilter(query, color, period)
                     },
                     onOpenGameById = { gameId ->
                         onOpenGameSummaryById("stats", gameId)
+                    },
+                    onOpenTimeTroubleEpisode = { gameId, moveIndex ->
+                        onOpenGameAtMove("stats", gameId, moveIndex)
                     },
                     onNavigateToUpload = {
                         onScreenChange("upload")
@@ -787,8 +918,7 @@ private fun SessionRestoringView(paddingValues: PaddingValues) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SkeletonBox(height = 24.dp, modifier = Modifier.width(200.dp))
-            Spacer(modifier = Modifier.height(12.dp))
+            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
             Text(
                 text = "Загрузка профиля…",
                 style = MaterialTheme.typography.bodyMedium,

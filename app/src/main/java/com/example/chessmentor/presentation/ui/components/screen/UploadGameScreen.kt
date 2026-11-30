@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,7 +39,6 @@ import com.example.chessmentor.presentation.ui.components.AnalysisProgressDialog
 import com.example.chessmentor.presentation.ui.components.MessageCard
 import com.example.chessmentor.presentation.ui.components.MessageType
 import com.example.chessmentor.presentation.ui.components.EngineStatusBanner
-import com.example.chessmentor.presentation.ui.components.SkeletonBox
 import com.example.chessmentor.presentation.viewmodel.GameViewModel
 import com.example.chessmentor.presentation.viewmodel.PgnImportPreview
 import kotlinx.coroutines.Dispatchers
@@ -64,8 +65,14 @@ fun UploadGameScreen(
     val usernameHint by gameViewModel.chessUsernameHint
     val colorAutoDetected by gameViewModel.colorAutoDetected
     val importPreview by gameViewModel.importPreview
+    val pendingChessComRetry = gameViewModel.pendingChessComRetry
+    val chessComPartialSavedCount by gameViewModel.chessComPartialSavedCount
+    val libraryRefreshError by gameViewModel.libraryRefreshError
+    val pendingLibraryRefresh by gameViewModel.pendingLibraryRefresh
+    val isLoadingLibrary by gameViewModel.isLoadingLibrary
     val message by gameViewModel.message
-    val isLoading by gameViewModel.isLoading
+    val isLoading by gameViewModel.isImporting
+    val isAnalyzing by gameViewModel.isAnalyzing
 
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -75,6 +82,11 @@ fun UploadGameScreen(
     val currentOnAnalysisComplete by rememberUpdatedState(onAnalysisComplete)
     val currentOnGameUploaded by rememberUpdatedState(onGameUploaded)
     val currentOnNavigateToLibrary by rememberUpdatedState(onNavigateToLibrary)
+    var isUploadScreenActive by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        isUploadScreenActive = true
+        onDispose { isUploadScreenActive = false }
+    }
 
     // Системный выбор файла .pgn / .txt без лишних разрешений хранилища (SAF)
     val pgnFileLauncher = rememberLauncherForActivityResult(
@@ -130,18 +142,27 @@ fun UploadGameScreen(
             gamesFor = { name, period -> gameViewModel.archiveGames(userId, name, period) },
             onOpenSaved = { id -> showChessCom = false; onOpenExistingGame(id) },
             onImport = { selected ->
-                gameViewModel.importChessComGames(userId, selected)
                 showChessCom = false
+                gameViewModel.importChessComGames(userId, selected) {
+                    if (isUploadScreenActive) currentOnNavigateToLibrary()
+                }
             },
             onClose = { showChessCom = false }
         )
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(paddingValues)
-            .padding(16.dp),
+            .imePadding(),
+        contentPadding = PaddingValues(
+            top = 16.dp + paddingValues.calculateTopPadding(),
+            bottom = 16.dp + paddingValues.calculateBottomPadding(),
+            start = 16.dp + paddingValues.calculateStartPadding(layoutDirection),
+            end = 16.dp + paddingValues.calculateEndPadding(layoutDirection)
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (userId != null) item {
@@ -175,6 +196,107 @@ fun UploadGameScreen(
             }
         }
 
+        if (pendingChessComRetry.isNotEmpty()) {
+            item(key = "chesscom-retry") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (chessComPartialSavedCount > 0) {
+                                "Сохранено $chessComPartialSavedCount · осталось несохранённых: ${pendingChessComRetry.size}"
+                            } else {
+                                "Осталось несохранённых партий Chess.com: ${pendingChessComRetry.size}"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (chessComPartialSavedCount > 0) {
+                                OutlinedButton(
+                                    onClick = { currentOnNavigateToLibrary() },
+                                    enabled = !isLoading,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Показать добавленные")
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    gameViewModel.retryPendingChessComImport {
+                                        if (isUploadScreenActive) currentOnNavigateToLibrary()
+                                    }
+                                },
+                                enabled = !isLoading,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Повторить оставшиеся (${pendingChessComRetry.size})")
+                            }
+                            TextButton(
+                                onClick = { gameViewModel.dismissPendingChessComRetry() },
+                                enabled = !isLoading,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Скрыть")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pendingLibraryRefresh || libraryRefreshError) {
+            item(key = "library-refresh-retry") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (pendingLibraryRefresh) {
+                                "Партии сохранены, но список библиотеки ещё не обновился"
+                            } else {
+                                "Не удалось обновить список библиотеки"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                gameViewModel.refreshLibrary {
+                                    if (isUploadScreenActive) currentOnNavigateToLibrary()
+                                }
+                            },
+                            enabled = !isLoadingLibrary && !isLoading,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Обновить список")
+                        }
+                    }
+                }
+            }
+        }
+
         // Живой предпросмотр распознанной партии или мульти-PGN пакета
         val preview = importPreview
         if (preview != null) {
@@ -184,8 +306,25 @@ fun UploadGameScreen(
                     selectedColor = selectedColor,
                     colorAutoDetected = colorAutoDetected,
                     isLoading = isLoading,
+                    isAnalyzing = isAnalyzing,
                     onCopy = { gameViewModel.uploadAndAnalyzeGame(allowDuplicate = true) },
-                    onOpenExistingGame = onOpenExistingGame
+                    onOpenExistingGame = onOpenExistingGame,
+                    onNextBatchWindow = { gameViewModel.showNextBatchWindow() },
+                    onResetBatchWindow = { gameViewModel.resetBatchWindow() },
+                    onUpdateNotes = { id ->
+                        gameViewModel.updateExistingGamePgnNotes(id) {
+                            onOpenExistingGame(id)
+                        }
+                    },
+                    onAddDifferentGame = {
+                        gameViewModel.saveGameWithoutAnalysis(
+                            allowDuplicate = true,
+                            onSavedToLibrary = { currentOnNavigateToLibrary() }
+                        )
+                    },
+                    onFixFailedRecord = { block ->
+                        gameViewModel.loadFailedBatchRecordForEdit(block)
+                    }
                 )
             }
         }
@@ -198,6 +337,7 @@ fun UploadGameScreen(
                 timeControl = timeControl,
                 usernameHint = usernameHint,
                 isLoading = isLoading,
+                isAnalyzing = isAnalyzing,
                 onPasteFromClipboard = {
                     val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
                     if (clipText.isEmpty()) {
@@ -327,7 +467,13 @@ internal fun PgnLivePreviewCard(
     colorAutoDetected: Boolean,
     isLoading: Boolean,
     onCopy: () -> Unit,
-    onOpenExistingGame: (Long) -> Unit
+    onOpenExistingGame: (Long) -> Unit,
+    onNextBatchWindow: () -> Unit = {},
+    onResetBatchWindow: () -> Unit = {},
+    onUpdateNotes: (Long) -> Unit = {},
+    onAddDifferentGame: () -> Unit = {},
+    onFixFailedRecord: (String) -> Unit = {},
+    isAnalyzing: Boolean = false
 ) {
     // 1. Ошибка разбора одиночного PGN
     if (!preview.isBatch && preview.singleError != null) {
@@ -369,6 +515,9 @@ internal fun PgnLivePreviewCard(
 
     // 2. Пакет из нескольких партий (мульти-PGN)
     if (preview.isBatch) {
+        var showErrors by remember(preview.batchOffset, preview.batchErrorDetails.size) { mutableStateOf(false) }
+        val windowStart = preview.batchOffset + 1
+        val windowEnd = preview.batchOffset + preview.batchWindowCount.coerceAtLeast(1)
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
@@ -394,6 +543,14 @@ internal fun PgnLivePreviewCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
+                        if (preview.totalGames > PgnParser.MAX_BATCH_GAMES || preview.batchOffset > 0) {
+                            Text(
+                                text = "Проверены записи $windowStart–$windowEnd из ${preview.totalGames}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                         preview.sourceFileName?.let { name ->
                             Text(
                                 text = "Файл: $name",
@@ -405,17 +562,18 @@ internal fun PgnLivePreviewCard(
                 }
 
                 val metaSummary = buildList {
-                    add("новых к импорту: ${preview.validGamesCount}")
+                    add("новых в этой части: ${preview.validGamesCount}")
                     if (preview.batchDuplicatesCount > 0) {
                         add("повторов: ${preview.batchDuplicatesCount}")
                     }
                     if (preview.validGamesCount > 0) {
                         add("цвет определён по нику: ${preview.batchAutoColorCount}/${preview.validGamesCount}")
                     }
-                    val invalid = preview.totalGames - preview.validGamesCount - preview.batchDuplicatesCount - preview.truncatedCount
-                    if (invalid > 0) add("с ошибками: $invalid")
-                    if (preview.truncatedCount > 0) {
-                        add("сверх лимита: ${preview.truncatedCount}")
+                    if (preview.batchInvalidCount > 0) {
+                        add("с ошибками: ${preview.batchInvalidCount}")
+                    }
+                    if (preview.batchRemainingCount > 0) {
+                        add("далее в файле: ${preview.batchRemainingCount}")
                     }
                 }.joinToString(" · ")
 
@@ -435,6 +593,88 @@ internal fun PgnLivePreviewCard(
                             overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
+                    }
+                }
+
+                if (preview.batchErrorDetails.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showErrors = !showErrors },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            if (showErrors) {
+                                "Скрыть ошибки (${preview.batchInvalidCount})"
+                            } else {
+                                "Посмотреть ошибки (${preview.batchInvalidCount})"
+                            }
+                        )
+                    }
+                    if (showErrors) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (preview.batchFailedRecords.isNotEmpty()) {
+                                    preview.batchFailedRecords.forEach { record ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "• ${record.summary}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            TextButton(
+                                                onClick = { onFixFailedRecord(record.rawPgnBlock) },
+                                                enabled = !isLoading,
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Исправить запись #${record.recordNumber}")
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    preview.batchErrorDetails.forEach { errLine ->
+                                        Text(
+                                            text = "• $errLine",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (preview.batchRemainingCount > 0 || preview.batchOffset > 0) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (preview.batchRemainingCount > 0) {
+                            val nextStep = minOf(PgnParser.MAX_BATCH_GAMES, preview.batchRemainingCount)
+                            OutlinedButton(
+                                onClick = onNextBatchWindow,
+                                enabled = !isLoading,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Проверить следующие $nextStep")
+                            }
+                        }
+                        if (preview.batchOffset > 0) {
+                            TextButton(
+                                onClick = onResetBatchWindow,
+                                enabled = !isLoading,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("К записям 1–${PgnParser.MAX_BATCH_GAMES}")
+                            }
+                        }
                     }
                 }
             }
@@ -481,7 +721,29 @@ internal fun PgnLivePreviewCard(
                     )
                 }
 
-                if (meta.result != PgnParser.PgnResult.ONGOING) {
+                if (parsed.hasResultConflict) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Расхождение результата в PGN",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "В заголовке [Result]: ${parsed.headerResult.displaySymbol()}, в конце ходов: ${parsed.trailingResult.displaySymbol()}. До исправления исход не будет засчитан в статистике.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                } else if (meta.result != PgnParser.PgnResult.ONGOING) {
                     val colors = MaterialTheme.colorScheme
                     val (fill, ink) = when (outcome) {
                         PgnParser.PlayerOutcome.WIN -> colors.primaryContainer to colors.onPrimaryContainer
@@ -553,30 +815,112 @@ internal fun PgnLivePreviewCard(
                 )
             }
 
-            // Предупреждение о дубликате с быстрым переходом к уже сохранённой партии
+            // Предупреждение о дубликате / обновлении заметок / совпадении ходов в другой партии
             preview.duplicateExistingGame?.id?.let { id ->
                 var confirmCopy by remember(id, parsed.fingerprint) { mutableStateOf(false) }
-                Text("Эта партия уже в библиотеке", style = MaterialTheme.typography.labelLarge)
-                Button(onClick = { onOpenExistingGame(id) }, enabled = !isLoading, modifier = Modifier.fillMaxWidth()) {
-                    Text("Открыть партию №$id")
-                }
-                TextButton(onClick = { confirmCopy = true }, enabled = !isLoading, modifier = Modifier.fillMaxWidth()) {
-                    Text("Создать отдельную копию")
-                }
-                if (confirmCopy) {
-                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Создать копию партии №$id?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("В библиотеке появится вторая запись. Stockfish разберёт копию; сохранённая партия не изменится.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { confirmCopy = false }) { Text("Отмена") }
-                            Button(onClick = { confirmCopy = false; onCopy() }, enabled = !isLoading) {
-                                Text("Создать и разобрать")
-                            }
+                val matchInfo = preview.duplicateMatchInfo
+                when (matchInfo?.kind) {
+                    PgnParser.DuplicateMatchKind.ANNOTATED_REVISION -> {
+                        Text(
+                            text = "В партии №$id отличаются комментарии или варианты",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Можно обновить заметки в сохранённой партии без создания дубликата и без повторного разбора Stockfish.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { onUpdateNotes(id) },
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Обновить заметки в партии №$id")
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenExistingGame(id) },
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Открыть партию №$id")
                         }
                     }
-                } else {
-                    TextButton(onClick = { confirmCopy = true }, enabled = !isLoading, modifier = Modifier.fillMaxWidth()) {
-                        Text("Создать отдельную копию")
+
+                    PgnParser.DuplicateMatchKind.DIFFERENT_CONTEXT -> {
+                        Text(
+                            text = "Совпали ходы с партией №$id, но различаются соперник или дата",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        Text(
+                            text = "В библиотеке №$id: ${matchInfo.existingSummary}\nВ этом PGN: ${matchInfo.incomingSummary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onAddDifferentGame,
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Добавить как другую партию")
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenExistingGame(id) },
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Открыть партию №$id")
+                        }
+                    }
+
+                    else -> {
+                        Text("Эта партия уже в библиотеке", style = MaterialTheme.typography.labelLarge)
+                        Button(
+                            onClick = { onOpenExistingGame(id) },
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Открыть партию №$id")
+                        }
+                        if (confirmCopy) {
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Создать копию партии №$id?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("В библиотеке появится вторая запись. Stockfish разберёт копию; сохранённая партия не изменится.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                                    TextButton(onClick = { confirmCopy = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Отмена") }
+                                    Button(
+                                        onClick = { confirmCopy = false; onCopy() },
+                                        enabled = !isLoading && !isAnalyzing,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Создать и разобрать")
+                                    }
+                                }
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { confirmCopy = true },
+                                enabled = !isLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Создать отдельную копию")
+                            }
+                        }
                     }
                 }
             }
@@ -670,7 +1014,8 @@ internal fun UploadForm(
     onUsernameHintChange: (String) -> Unit,
     onUploadAndAnalyze: (allowDuplicate: Boolean) -> Unit,
     onSaveToLibrary: (allowDuplicate: Boolean) -> Unit,
-    onImportBatch: (analyzeNewest: Boolean) -> Unit
+    onImportBatch: (analyzeNewest: Boolean) -> Unit,
+    isAnalyzing: Boolean = false
 ) {
     val isBatch = preview?.isBatch == true
     val validSingle = preview?.singleParsed != null
@@ -687,46 +1032,106 @@ internal fun UploadForm(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Панель быстрых действий: Вставить из буфера / Файл .pgn / Очистить
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onPasteFromClipboard,
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentPaste,
-                        contentDescription = "Вставить из буфера обмена",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Вставить", maxLines = 1)
-                }
-
-                FilledTonalButton(
-                    onClick = onPickFile,
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FolderOpen,
-                        contentDescription = "Выбрать файл .pgn",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Файл .pgn", maxLines = 1)
-                }
-
-                if (pgnInput.isNotEmpty()) {
-                    OutlinedIconButton(
-                        onClick = onClear,
-                        enabled = !isLoading
+            @OptIn(ExperimentalLayoutApi::class)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val minSingleRowWidth = if (pgnInput.isNotEmpty()) 330 else 280
+                val wrapActions = maxWidth < (minSingleRowWidth * fontScale).dp
+                if (wrapActions) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                        FilledTonalButton(
+                            onClick = onPasteFromClipboard,
+                            enabled = !isLoading,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentPaste,
+                                contentDescription = "Вставить из буфера обмена",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Вставить", maxLines = 1)
+                        }
+
+                        FilledTonalButton(
+                            onClick = onPickFile,
+                            enabled = !isLoading,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = "Выбрать файл .pgn",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Файл .pgn", maxLines = 1)
+                        }
+
+                        if (pgnInput.isNotEmpty()) {
+                            OutlinedIconButton(
+                                onClick = onClear,
+                                enabled = !isLoading,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPasteFromClipboard,
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentPaste,
+                                contentDescription = "Вставить из буфера обмена",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Вставить", maxLines = 1)
+                        }
+
+                        FilledTonalButton(
+                            onClick = onPickFile,
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = "Выбрать файл .pgn",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Файл .pgn", maxLines = 1)
+                        }
+
+                        if (pgnInput.isNotEmpty()) {
+                            OutlinedIconButton(
+                                onClick = onClear,
+                                enabled = !isLoading,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                            }
+                        }
                     }
                 }
             }
@@ -866,7 +1271,11 @@ internal fun UploadForm(
                     enabled = !isLoading && importableCount > 0
                 ) {
                     if (isLoading) {
-                        SkeletonBox(height = 22.dp, width = 22.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Импортируем...")
                     } else {
@@ -888,7 +1297,7 @@ internal fun UploadForm(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
-                        enabled = !isLoading
+                        enabled = !isLoading && !isAnalyzing
                     ) {
                         Icon(
                             imageVector = Icons.Default.Analytics,
@@ -898,6 +1307,13 @@ internal fun UploadForm(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Импортировать ($importableCount) и разобрать самую свежую")
                     }
+                    if (preview != null && !preview.batchHasDatedGames) {
+                        Text(
+                            text = "В этих записях нет даты игры — будет разобрана первая добавленная партия.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             } else if (!hasDuplicate && pgnInput.isNotBlank()) {
                 Button(
@@ -905,10 +1321,14 @@ internal fun UploadForm(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
-                    enabled = !isLoading && validSingle
+                    enabled = !isLoading && !isAnalyzing && validSingle
                 ) {
                     if (isLoading) {
-                        SkeletonBox(height = 22.dp, width = 22.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Загружаем...")
                     } else {
@@ -937,7 +1357,10 @@ internal fun UploadForm(
                 }
             }
 
-            TextButton(onClick = { showHelp = !showHelp }) {
+            TextButton(
+                onClick = { showHelp = !showHelp },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text(if (showHelp) "Скрыть справку" else "Что такое PGN?")
             }
             if (showHelp) {
@@ -962,7 +1385,7 @@ private fun ColorChoiceChip(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         label = {
             Text(
                 text = label,

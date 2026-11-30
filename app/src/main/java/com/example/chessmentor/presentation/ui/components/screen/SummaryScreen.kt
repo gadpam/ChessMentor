@@ -8,8 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -19,13 +19,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,9 +50,13 @@ import com.example.chessmentor.domain.entity.KeyMoment
 import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.pgn.PgnParser
 import com.example.chessmentor.presentation.ui.components.AnalysisProgressDialog
+import com.example.chessmentor.presentation.ui.components.BoardThemes
+import com.example.chessmentor.presentation.ui.components.ChessBoard
 import com.example.chessmentor.presentation.ui.components.EvaluationGraph
 import com.example.chessmentor.presentation.viewmodel.BoardViewModel
 import com.example.chessmentor.presentation.viewmodel.GameViewModel
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Square
 
 /**
  * Экран сводки анализа партии
@@ -59,6 +71,29 @@ fun SummaryScreen(
     gameViewModel: GameViewModel,
     onReviewClick: () -> Unit,
     onPracticeGameMistakes: ((gameId: Long, focusMoveNumber: Int?) -> Unit)? = null
+) {
+    key(game.id) {
+        SummaryScreenContent(
+            paddingValues = paddingValues,
+            game = game,
+            keyMoments = keyMoments,
+            boardViewModel = boardViewModel,
+            gameViewModel = gameViewModel,
+            onReviewClick = onReviewClick,
+            onPracticeGameMistakes = onPracticeGameMistakes
+        )
+    }
+}
+
+@Composable
+private fun SummaryScreenContent(
+    paddingValues: PaddingValues,
+    game: Game,
+    keyMoments: List<KeyMoment>,
+    boardViewModel: BoardViewModel,
+    gameViewModel: GameViewModel,
+    onReviewClick: () -> Unit,
+    onPracticeGameMistakes: ((gameId: Long, focusMoveNumber: Int?) -> Unit)?
 ) {
     val currentMoveIndex by boardViewModel.currentMoveIndex
 
@@ -103,8 +138,13 @@ fun SummaryScreen(
         PgnParser.extractGameCardInfo(game)
     }
 
-    val openingLabel = remember(game.id, boardViewModel.moveNotations.size, cardInfo.openingLabel) {
-        boardViewModel.getDetectedOpeningLabel() ?: cardInfo.openingLabel
+    val openingLabel = remember(game.id, boardViewModel.moveNotations.size, cardInfo.openingLabel, cardInfo.openingName) {
+        val detected = boardViewModel.getDetectedOpeningLabel()
+        when {
+            detected != null && cardInfo.openingName == null -> detected
+            detected != null && ':' !in (cardInfo.openingName ?: "") && ':' in detected -> detected
+            else -> cardInfo.openingLabel ?: detected
+        }
     }
 
     val coachReport = remember(
@@ -142,12 +182,60 @@ fun SummaryScreen(
 
     val currentMoveLabel = boardViewModel.getCurrentMoveNotation()
     val currentMoveEval = evaluations.getOrNull(currentMoveIndex + 1)
+    val totalPlies = boardViewModel.moves.size
+    val previewMoveIndex = remember(currentMoveIndex, coachReport?.turningPoint?.moveIndex, totalPlies) {
+        when {
+            currentMoveIndex >= 0 -> currentMoveIndex
+            coachReport?.turningPoint != null -> coachReport.turningPoint.moveIndex
+            totalPlies > 0 -> totalPlies - 1
+            else -> -1
+        }
+    }
+    val (previewBoard, previewLastMove) = remember(game.id, previewMoveIndex, totalPlies) {
+        boardViewModel.getBoardSnapshotAtMove(previewMoveIndex)
+    }
+    val previewTitle = remember(currentMoveIndex, coachReport?.turningPoint, previewMoveIndex, totalPlies) {
+        when {
+            currentMoveIndex >= 0 ->
+                "Позиция на ходе ${boardViewModel.moveNotations.getOrNull(currentMoveIndex) ?: "${currentMoveIndex + 1}"}"
+            coachReport?.turningPoint != null ->
+                "Переломный ход ${coachReport.turningPoint.formattedMove}"
+            totalPlies > 0 ->
+                "Финальная позиция"
+            else ->
+                "Стартовая позиция"
+        }
+    }
+    val previewEval = if (hasRealEvaluations && previewMoveIndex >= 0) {
+        evaluations.getOrNull(previewMoveIndex + 1)
+    } else {
+        null
+    }
+    val previewNote = remember(game.id, previewMoveIndex, coachReport?.turningPoint, boardViewModel.mistakes.size) {
+        val tp = coachReport?.turningPoint
+        if (currentMoveIndex < 0 && tp != null) {
+            val mistake = boardViewModel.mistakes.find { it.moveNumber == tp.moveNumber && it.color == tp.color }
+            val reason = GameReviewHelper.parseMoveComment(mistake?.comment).takeIf { it.isStructured }?.reason
+            reason ?: "Шансы: ${tp.winPercentBefore}% → ${tp.winPercentAfter}%"
+        } else if (previewMoveIndex >= 0 && totalPlies > 0) {
+            boardViewModel.moveNotations.getOrNull(previewMoveIndex)?.let { "Последний ход: $it" }
+        } else {
+            null
+        }
+    }
+    val boardTheme = remember(gameViewModel.currentUser.value?.preferredTheme) {
+        BoardThemes.getByName(gameViewModel.currentUser.value?.preferredTheme)
+    }
+    val layoutDirection = LocalLayoutDirection.current
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(paddingValues)
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = 16.dp + paddingValues.calculateTopPadding(),
+            bottom = 16.dp + paddingValues.calculateBottomPadding(),
+            start = 16.dp + paddingValues.calculateStartPadding(layoutDirection),
+            end = 16.dp + paddingValues.calculateEndPadding(layoutDirection)
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Заголовок + метаданные PGN + распознанный дебют
@@ -155,7 +243,29 @@ fun SummaryScreen(
             SummaryHeader(
                 game = game,
                 cardInfo = cardInfo,
-                openingLabel = openingLabel
+                openingLabel = openingLabel,
+                onChangePlayerColor = game.id?.let { gid ->
+                    { newColor -> gameViewModel.changeGamePlayerColor(gid, newColor) }
+                }
+            )
+        }
+
+        // Интерактивная мини-доска ключевой позиции выше сгиба (переломный ход или финал)
+        item {
+            SummaryMiniBoardCard(
+                board = previewBoard,
+                lastMove = previewLastMove,
+                flipped = game.playerColor == ChessColor.BLACK,
+                boardTheme = boardTheme,
+                title = previewTitle,
+                subtitle = previewNote,
+                evalCp = previewEval,
+                onClick = {
+                    if (previewMoveIndex >= 0) {
+                        boardViewModel.goToMove(previewMoveIndex)
+                    }
+                    onReviewClick()
+                }
             )
         }
 
@@ -260,6 +370,135 @@ fun SummaryScreen(
 }
 
 @Composable
+internal fun SummaryMiniBoardCard(
+    board: Board,
+    lastMove: Pair<Square, Square>?,
+    flipped: Boolean,
+    boardTheme: com.example.chessmentor.presentation.ui.components.BoardTheme = BoardThemes.Classic,
+    title: String,
+    subtitle: String? = null,
+    evalCp: Int? = null,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics {
+                contentDescription = "$title — открыть интерактивный разбор на доске"
+            },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            val narrow = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.6f
+            val boardSize = if (narrow) 96.dp else 116.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(boardSize)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                ) {
+                    ChessBoard(
+                        board = board,
+                        lastMove = lastMove,
+                        arrows = emptyList(),
+                        theme = boardTheme,
+                        flipped = flipped,
+                        showCoordinates = false,
+                        onSquareClick = null,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (evalCp != null) {
+                            val palette = LocalChessPalette.current
+                            val evalColor = when {
+                                evalCp > 50 -> palette.positive
+                                evalCp < -50 -> palette.negative
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                color = evalColor.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = ChessEngine.formatEvaluation(evalCp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = evalColor,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 16.sp
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Разобрать позицию на доске",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SummaryActionRow(
     canPracticeMistakes: Boolean,
     trainableCount: Int,
@@ -271,7 +510,7 @@ private fun SummaryActionRow(
             onClick = onReviewClick,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .heightIn(min = 50.dp),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(
@@ -280,7 +519,7 @@ private fun SummaryActionRow(
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Интерактивный разбор на доске", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("Интерактивный разбор на доске", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
 
         if (canPracticeMistakes) {
@@ -288,7 +527,7 @@ private fun SummaryActionRow(
                 onClick = onPracticeClick,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .heightIn(min = 48.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(
@@ -299,7 +538,7 @@ private fun SummaryActionRow(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Отработать ошибки партии ($trainableCount)",
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -360,6 +599,7 @@ private fun CoachSummaryCard(
             report.turningPoint?.let { tp ->
                 OutlinedButton(
                     onClick = { onJumpToTurningPoint(tp.moveIndex) },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
@@ -501,37 +741,114 @@ internal fun GraphMovePicker(
     ) {
         Text("Выбрать ход из списка")
     }
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = { expanded = false }
-    ) {
-        repeat(count) { index ->
-            DropdownMenuItem(
-                onClick = { expanded = false; onOpenReviewAtMove(index) },
-                modifier = Modifier.heightIn(min = 48.dp),
-                text = {
-                    Text(moveLabels[index], modifier = Modifier.weight(1f), fontFamily = FontFamily.Monospace)
-                    Text(ChessEngine.formatEvaluation(evaluations[index + 1]))
+    if (expanded) {
+        val listState = rememberLazyListState(
+            initialFirstVisibleItemIndex = if (currentMoveIndex in 0 until count) {
+                (currentMoveIndex - 1).coerceAtLeast(0)
+            } else {
+                0
+            }
+        )
+        AlertDialog(
+            onDismissRequest = { expanded = false },
+            title = { Text("Ходы партии") },
+            text = {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(count) { index ->
+                        val isCurrent = index == currentMoveIndex
+                        Surface(
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                Color.Transparent
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    selected = isCurrent
+                                    if (isCurrent) {
+                                        stateDescription = "Текущий ход"
+                                    }
+                                }
+                                .clickable {
+                                    expanded = false
+                                    onOpenReviewAtMove(index)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = moveLabels[index],
+                                    modifier = Modifier.weight(1f),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isCurrent) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Текущий ход",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = ChessEngine.formatEvaluation(evaluations[index + 1]),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
                 }
-            )
-        }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { expanded = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Закрыть")
+                }
+            }
+        )
     }
 }
 
 /**
  * Легенда графика оценки.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EvaluationGraphLegend() {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         LegendItem(color = Color(0xFFF3F5F8), label = "Белые")
-        Spacer(modifier = Modifier.width(14.dp))
         LegendItem(color = Color(0xFF232A34), label = "Чёрные")
-        Spacer(modifier = Modifier.width(14.dp))
         Text(
             text = "• Нажмите или проведите по графику",
             style = MaterialTheme.typography.labelSmall,
@@ -635,7 +952,10 @@ private fun ReanalyzeHint(
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
                 )
             }
-            TextButton(onClick = onReanalyze) {
+            TextButton(
+                onClick = onReanalyze,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text(if (isAnalyzed) "Обновить" else "Анализ")
             }
         }
@@ -645,87 +965,152 @@ private fun ReanalyzeHint(
 // ==================== СУЩЕСТВУЮЩИЕ КОМПОНЕНТЫ (без изменений) ====================
 
 @Composable
-private fun SummaryHeader(
+internal fun SummaryHeader(
     game: Game,
     cardInfo: PgnParser.GameCardInfo,
-    openingLabel: String? = null
+    openingLabel: String? = null,
+    onChangePlayerColor: ((ChessColor) -> Unit)? = null
 ) {
+    var showChangeColorDialog by rememberSaveable(game.id) { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         ),
         shape = RoundedCornerShape(12.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Text(
-                    text = cardInfo.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // Результат, контроль времени, число ходов, дата, платформа
-                val metaLine = buildList {
-                    if (cardInfo.outcome != PgnParser.PlayerOutcome.UNKNOWN) {
-                        val term = cardInfo.terminationRu?.let { " ($it)" }.orEmpty()
-                        add("${cardInfo.outcome.displayName} ${cardInfo.result.displaySymbol()}$term")
-                    }
-                    add(cardInfo.timeControlLabel)
-                    if (cardInfo.fullMoveCount > 0) add("${cardInfo.fullMoveCount} х.")
-                    if (cardInfo.dateLabel.isNotBlank()) add(cardInfo.dateLabel)
-                    if (cardInfo.platform != PgnParser.GamePlatform.OTHER) {
-                        add(cardInfo.platform.displayName)
-                    }
-                }.joinToString(" · ")
-
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
-
-                if (!openingLabel.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = "Дебют: $openingLabel",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        text = cardInfo.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    // Результат, контроль времени, число ходов, дата, платформа
+                    val metaLine = buildList {
+                        if (cardInfo.outcome != PgnParser.PlayerOutcome.UNKNOWN) {
+                            val term = cardInfo.terminationRu?.let { " ($it)" }.orEmpty()
+                            add("${cardInfo.outcome.displayName} ${cardInfo.result.displaySymbol()}$term")
+                        }
+                        add(cardInfo.timeControlLabel)
+                        if (cardInfo.fullMoveCount > 0) add("${cardInfo.fullMoveCount} х.")
+                        if (cardInfo.dateLabel.isNotBlank()) add(cardInfo.dateLabel)
+                        if (cardInfo.platform != PgnParser.GamePlatform.OTHER) {
+                            add(cardInfo.platform.displayName)
+                        }
+                    }.joinToString(" · ")
+
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
+
+                    if (!openingLabel.isNullOrBlank()) {
+                        Text(
+                            text = "Дебют: $openingLabel",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (cardInfo.playerTimeTroubleMoves > 0) {
+                        Text(
+                            text = "Ходов в цейтноте (<20 с): ${cardInfo.playerTimeTroubleMoves}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
                 }
 
-                if (cardInfo.playerTimeTroubleMoves > 0) {
-                    Text(
-                        text = "Ходов в цейтноте (<20 с): ${cardInfo.playerTimeTroubleMoves}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                    )
-                }
+                Spacer(modifier = Modifier.width(12.dp))
+
+                com.example.chessmentor.presentation.ui.components.ChessSidePill(
+                    color = game.playerColor
+                )
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .background(
-                        color = if (game.playerColor == ChessColor.WHITE) Color.White else Color.Black,
-                        shape = RoundedCornerShape(6.dp)
+            if (onChangePlayerColor != null) {
+                TextButton(
+                    onClick = { showChangeColorDialog = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-            )
+                ) {
+                    Text("Исправить мою сторону (сейчас: ${game.playerColor.getDisplayName()})")
+                }
+            }
         }
+    }
+
+    if (showChangeColorDialog && onChangePlayerColor != null) {
+        val nextColor = game.playerColor.opposite()
+        val hasSavedAnalysis = game.isAnalyzed() || game.analyzedAt != null || game.totalMistakes > 0
+        AlertDialog(
+            onDismissRequest = { showChangeColorDialog = false },
+            title = { Text("Исправить вашу сторону?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Белые: ${cardInfo.whiteDisplay}\nЧёрные: ${cardInfo.blackDisplay}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Сейчас партия записана за ${game.playerColor.getDisplayName().lowercase()}. " +
+                            "После изменения вашей стороной станут ${nextColor.getDisplayName().lowercase()}; ходы, имена игроков и итоговый счёт партии не изменятся.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (hasSavedAnalysis) {
+                        Text(
+                            text = "Прежний разбор и связанные с этой партией задачи будут сброшены, чтобы анализ не оставался на ходах соперника — после смены можно сразу запустить разбор заново.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showChangeColorDialog = false
+                        onChangePlayerColor(nextColor)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Сменить на ${nextColor.getDisplayName().lowercase()}")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showChangeColorDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }
 
@@ -810,22 +1195,25 @@ internal fun GameMetricsCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PhaseAccuracyItem(
                         label = "Дебют",
                         accuracy = phaseAccuracy.opening,
-                        movesCount = phaseAccuracy.openingMoves
+                        movesCount = phaseAccuracy.openingMoves,
+                        modifier = Modifier.weight(1f)
                     )
                     PhaseAccuracyItem(
                         label = "Миттельшпиль",
                         accuracy = phaseAccuracy.middlegame,
-                        movesCount = phaseAccuracy.middlegameMoves
+                        movesCount = phaseAccuracy.middlegameMoves,
+                        modifier = Modifier.weight(1f)
                     )
                     PhaseAccuracyItem(
                         label = "Эндшпиль",
                         accuracy = phaseAccuracy.endgame,
-                        movesCount = phaseAccuracy.endgameMoves
+                        movesCount = phaseAccuracy.endgameMoves,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -855,7 +1243,7 @@ internal fun GameMetricsCard(
                     emoji = "?!",
                     label = "Неточности",
                     count = game.inaccuraciesCount,
-                    color = LocalChessPalette.current.caution
+                    color = LocalChessPalette.current.inaccuracy
                 )
             }
         }
@@ -933,9 +1321,13 @@ private fun SideComparisonStrip(
 private fun PhaseAccuracyItem(
     label: String,
     accuracy: Double?,
-    movesCount: Int
+    movesCount: Int,
+    modifier: Modifier = Modifier
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Text(
             text = if (accuracy != null) {
                 String.format(java.util.Locale.US, "%.0f%%", accuracy)
@@ -953,7 +1345,9 @@ private fun PhaseAccuracyItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         if (movesCount >= 2) {
             Text(
@@ -965,20 +1359,24 @@ private fun PhaseAccuracyItem(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccuracyIndicator(accuracy: Double) {
     val color = getAccuracyColor(accuracy)
     val rating = getAccuracyRating(accuracy)
 
-    Row(
+    val ringSize = (100 * LocalDensity.current.fontScale.coerceIn(1f, 2f)).dp
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Круговой индикатор
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(100.dp)
+            modifier = Modifier
+                .size(ringSize)
+                .align(Alignment.CenterVertically)
         ) {
             CircularProgressIndicator(
                 progress = { (accuracy / 100f).toFloat() },
@@ -987,19 +1385,22 @@ private fun AccuracyIndicator(accuracy: Double) {
                 strokeWidth = 8.dp,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
                 Text(
                     text = formatGameAccuracy(accuracy),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(24.dp))
-
-        Column {
+        Column(modifier = Modifier.align(Alignment.CenterVertically)) {
             Text(
                 text = "Точность",
                 style = MaterialTheme.typography.titleMedium,
@@ -1130,62 +1531,61 @@ fun KeyMomentsCard(
             Spacer(Modifier.height(16.dp))
 
             // Сильные и теоретические ходы
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                KeyMomentItemCompact(
-                    quality = MoveQuality.BRILLIANT,
-                    count = brilliantCount
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val twoByTwo = maxWidth < (260 * fontScale).dp
+                val positiveItems = listOf(
+                    MoveQuality.BRILLIANT to brilliantCount,
+                    MoveQuality.GREAT_MOVE to greatCount,
+                    MoveQuality.BEST_MOVE to bestCount,
+                    if (bookCount > 0) MoveQuality.BOOK to bookCount else MoveQuality.GOOD to solidCount
                 )
-                KeyMomentItemCompact(
-                    quality = MoveQuality.GREAT_MOVE,
-                    count = greatCount
-                )
-                KeyMomentItemCompact(
-                    quality = MoveQuality.BEST_MOVE,
-                    count = bestCount
-                )
-                if (bookCount > 0) {
-                    KeyMomentItemCompact(
-                        quality = MoveQuality.BOOK,
-                        count = bookCount
-                    )
-                } else {
-                    KeyMomentItemCompact(
-                        quality = MoveQuality.GOOD,
-                        count = solidCount
-                    )
+                val negativeItems = buildList {
+                    add(MoveQuality.INACCURACY to inaccuracyCount)
+                    add(MoveQuality.MISTAKE to mistakeCount)
+                    if (missedWinCount > 0) add(MoveQuality.MISSED_WIN to missedWinCount)
+                    add(MoveQuality.BLUNDER to blunderCount)
                 }
-            }
 
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val rows = if (twoByTwo) positiveItems.chunked(2) else listOf(positiveItems)
+                        rows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                row.forEach { (q, c) ->
+                                    KeyMomentItemCompact(
+                                        quality = q,
+                                        count = c,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-            // Ошибки и упущенные возможности
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                KeyMomentItemCompact(
-                    quality = MoveQuality.INACCURACY,
-                    count = inaccuracyCount
-                )
-                KeyMomentItemCompact(
-                    quality = MoveQuality.MISTAKE,
-                    count = mistakeCount
-                )
-                if (missedWinCount > 0) {
-                    KeyMomentItemCompact(
-                        quality = MoveQuality.MISSED_WIN,
-                        count = missedWinCount
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val rows = if (twoByTwo) negativeItems.chunked(2) else listOf(negativeItems)
+                        rows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                row.forEach { (q, c) ->
+                                    KeyMomentItemCompact(
+                                        quality = q,
+                                        count = c,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                KeyMomentItemCompact(
-                    quality = MoveQuality.BLUNDER,
-                    count = blunderCount
-                )
             }
 
             // Краткая строка ошибок соперника (если выполнен двусторонний анализ)
@@ -1256,7 +1656,8 @@ fun KeyMomentsCard(
                                 selectedFilter = filter
                                 showAllMoments = false
                             },
-                            label = { Text("${filter.label} ($count)", fontSize = 12.sp) }
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            label = { Text("${filter.label} ($count)", style = MaterialTheme.typography.labelMedium) }
                         )
                     }
                 }
@@ -1295,7 +1696,9 @@ fun KeyMomentsCard(
                 if (filteredMoments.size > 6) {
                     TextButton(
                         onClick = { showAllMoments = !showAllMoments },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
                         Text(
                             text = if (showAllMoments) {
@@ -1314,11 +1717,12 @@ fun KeyMomentsCard(
 @Composable
 fun KeyMomentItemCompact(
     quality: MoveQuality,
-    count: Int
+    count: Int,
+    modifier: Modifier = Modifier
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(70.dp)
+        modifier = modifier.widthIn(min = 52.dp)
     ) {
         Icon(quality.getIcon(), contentDescription = quality.getDisplayName(), modifier = Modifier.size(24.dp))
 
@@ -1333,7 +1737,8 @@ fun KeyMomentItemCompact(
             text = getShortName(quality),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

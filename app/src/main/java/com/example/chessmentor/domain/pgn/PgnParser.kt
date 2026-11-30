@@ -41,6 +41,8 @@ object PgnParser {
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 
     private val TAG_LINE_REGEX = Regex("""^\[\s*([A-Za-z0-9_]+)\s+"((?:\\.|[^"\\])*)"\s*\]$""")
+    private val MULTI_TAG_LINE_REGEX = Regex("""^(?:\[\s*[A-Za-z0-9_]+\s+"(?:\\.|[^"\\])*"\s*\]\s*)+$""")
+    private val LEADING_TAGS_PREFIX_REGEX = Regex("""^(?:\[\s*[A-Za-z0-9_]+\s+"(?:\\.|[^"\\])*"\s*\]\s*)+""")
     private val ANY_TAG_REGEX = Regex("""\[\s*([A-Za-z0-9_]+)\s+"((?:\\.|[^"\\])*)"\s*\]""")
     private val CLK_REGEX = Regex("""\[%clk\s+(\d+):(\d{1,2}):(\d{1,2})(?:\.\d+)?\]""", RegexOption.IGNORE_CASE)
     private val DATE_REGEX = Regex("""^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$""")
@@ -125,6 +127,18 @@ object PgnParser {
         OTHER("")
     }
 
+    enum class DuplicateMatchKind {
+        EXACT_OR_SAME_GAME,
+        ANNOTATED_REVISION,
+        DIFFERENT_CONTEXT
+    }
+
+    data class DuplicateMatchInfo(
+        val kind: DuplicateMatchKind,
+        val existingSummary: String,
+        val incomingSummary: String
+    )
+
     data class TimeControlInfo(
         val raw: String,
         val shortLabel: String,
@@ -160,7 +174,8 @@ object PgnParser {
         val playedAtMillis: Long?,
         val dateLabel: String?,
         val startFen: String?,
-        val variant: String?
+        val variant: String?,
+        val rawOpeningName: String? = null
     )
 
     data class ClockSummary(
@@ -190,7 +205,10 @@ object PgnParser {
         val detectedEco: String?,
         val detectedOpeningName: String?,
         val clocks: ClockSummary,
-        val fingerprint: String
+        val fingerprint: String,
+        val headerResult: PgnResult = metadata.result,
+        val trailingResult: PgnResult = PgnResult.ONGOING,
+        val hasResultConflict: Boolean = false
     ) {
         val effectiveEco: String?
             get() = detectedEco ?: metadata.eco
@@ -234,7 +252,9 @@ object PgnParser {
         val plyCount: Int,
         val fullMoveCount: Int,
         val hasClockData: Boolean,
-        val playerTimeTroubleMoves: Int
+        val playerTimeTroubleMoves: Int,
+        val hasResultConflict: Boolean = false,
+        val rawOpeningName: String? = null
     ) {
         /** Поисковая строка в нижнем регистре для мгновенной фильтрации библиотеки. */
         val searchBlob: String by lazy {
@@ -244,6 +264,7 @@ object PgnParser {
                 playerName,
                 eco,
                 openingName,
+                rawOpeningName,
                 event,
                 timeControlLabel,
                 speedCategory.displayName,
@@ -279,12 +300,15 @@ object PgnParser {
             val trimmed = rawLine.trim()
 
             // Новый блок заголовков после уже начавшегося текста ходов (вне комментариев и вариантов)
-            val isTopLevelTagLine = braceDepth == 0 &&
-                parenDepth == 0 &&
-                trimmed.startsWith('[') &&
-                TAG_LINE_REGEX.matches(trimmed)
+            val leadingTagsEnd = if (braceDepth == 0 && parenDepth == 0 && trimmed.startsWith('[')) {
+                LEADING_TAGS_PREFIX_REGEX.find(trimmed)?.range?.let { it.last + 1 } ?: 0
+            } else {
+                0
+            }
+            val startsWithTagHeader = leadingTagsEnd > 0
+            val isPureTagLine = startsWithTagHeader && MULTI_TAG_LINE_REGEX.matches(trimmed)
 
-            if (isTopLevelTagLine && seenMovetextInCurrent) {
+            if (startsWithTagHeader && seenMovetextInCurrent) {
                 val finished = current.toString().trim()
                 if (finished.isNotEmpty()) {
                     games.add(finished)
@@ -295,8 +319,13 @@ object PgnParser {
 
             current.append(rawLine).append('\n')
 
-            if (!isTopLevelTagLine && trimmed.isNotEmpty() && !trimmed.startsWith('%')) {
-                val hadRealMoves = scanLineStructure(trimmed, braceDepth, parenDepth) { newBrace, newParen ->
+            val remainderToScan = when {
+                isPureTagLine -> ""
+                startsWithTagHeader -> trimmed.substring(leadingTagsEnd).trim()
+                else -> trimmed
+            }
+            if (remainderToScan.isNotEmpty() && !remainderToScan.startsWith('%')) {
+                val hadRealMoves = scanLineStructure(remainderToScan, braceDepth, parenDepth) { newBrace, newParen ->
                     braceDepth = newBrace
                     parenDepth = newParen
                 }
@@ -444,10 +473,16 @@ object PgnParser {
             return ParseResult.Failure("В PGN не найдено легальных ходов")
         }
 
-        // Если результат в заголовках не был указан, но указан в конце текста ходов или на доске мат/пат
+        // Если результат в заголовках и в конце текста ходов противоречат друг другу — не приписываем исход
+        val headerResult = metadata.result
+        val trailingResult = extracted.trailingResult
+        val hasResultConflict = headerResult != PgnResult.ONGOING &&
+            trailingResult != PgnResult.ONGOING &&
+            headerResult != trailingResult
         val resolvedResult = when {
-            metadata.result != PgnResult.ONGOING -> metadata.result
-            extracted.trailingResult != PgnResult.ONGOING -> extracted.trailingResult
+            hasResultConflict -> PgnResult.ONGOING
+            headerResult != PgnResult.ONGOING -> headerResult
+            trailingResult != PgnResult.ONGOING -> trailingResult
             board.isMated -> if (board.sideToMove == Side.WHITE) PgnResult.BLACK_WIN else PgnResult.WHITE_WIN
             board.isStaleMate -> PgnResult.DRAW
             else -> PgnResult.ONGOING
@@ -472,7 +507,7 @@ object PgnParser {
             originalCleaned = cleaned,
             metadata = finalMetadata,
             detectedEco = detectedEco,
-            detectedOpeningName = detectedOpeningName,
+            detectedOpeningName = detectedOpeningName ?: finalMetadata.openingName,
             resolvedResult = resolvedResult
         )
 
@@ -488,7 +523,10 @@ object PgnParser {
                 detectedEco = detectedEco,
                 detectedOpeningName = detectedOpeningName,
                 clocks = clockSummary,
-                fingerprint = fingerprint
+                fingerprint = fingerprint,
+                headerResult = headerResult,
+                trailingResult = trailingResult,
+                hasResultConflict = hasResultConflict
             )
         )
     }
@@ -574,6 +612,180 @@ object PgnParser {
         }.getOrNull()
     }
 
+    fun hasSameMainlineMoves(firstPgn: String, secondPgn: String): Boolean {
+        val (m1, mt1) = extractMetadataAndMovetext(firstPgn.replace("\r\n", "\n").replace('\r', '\n'))
+        val (m2, mt2) = extractMetadataAndMovetext(secondPgn.replace("\r\n", "\n").replace('\r', '\n'))
+        val fen1 = m1.startFen?.trim().orEmpty()
+        val fen2 = m2.startFen?.trim().orEmpty()
+        if (fen1 != fen2) return false
+        val moves1 = extractMainlineTokensAndClocks(mt1).sanTokens.map(::normalizeSanToken).filter { it.isNotEmpty() }
+        val moves2 = extractMainlineTokensAndClocks(mt2).sanTokens.map(::normalizeSanToken).filter { it.isNotEmpty() }
+        return moves1.isNotEmpty() && moves1 == moves2
+    }
+
+    fun classifyDuplicateMatch(existingPgn: String, incomingParsed: ParsedPgnGame): DuplicateMatchInfo {
+        val cleanExisting = existingPgn.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').trim()
+        val (existingMeta, existingMovetext) = extractMetadataAndMovetext(cleanExisting)
+        val (_, incomingMovetext) = extractMetadataAndMovetext(incomingParsed.rawPgn.trim())
+        val incomingMeta = incomingParsed.metadata
+
+        val existingUrl = existingMeta.gameUrl?.trim()?.trimEnd('/')?.lowercase(Locale.ROOT)?.takeIf(::isSpecificGameUrl)
+        val incomingUrl = incomingMeta.gameUrl?.trim()?.trimEnd('/')?.lowercase(Locale.ROOT)?.takeIf(::isSpecificGameUrl)
+        val hasSameUrl = existingUrl != null && incomingUrl != null && existingUrl == incomingUrl
+
+        val whiteDiffers = existingMeta.whiteName != null && incomingMeta.whiteName != null &&
+            !existingMeta.whiteName.equals(incomingMeta.whiteName, ignoreCase = true)
+        val blackDiffers = existingMeta.blackName != null && incomingMeta.blackName != null &&
+            !existingMeta.blackName.equals(incomingMeta.blackName, ignoreCase = true)
+        val dateDiffers = existingMeta.dateLabel != null && incomingMeta.dateLabel != null &&
+            existingMeta.dateLabel != incomingMeta.dateLabel
+        val resultDiffers = existingMeta.result != PgnResult.ONGOING && incomingMeta.result != PgnResult.ONGOING &&
+            existingMeta.result != incomingMeta.result
+
+        val existingNotes = extractAnnotationSignature(existingMovetext)
+        val incomingNotes = extractAnnotationSignature(incomingMovetext)
+        val hasAnnotationRevision = incomingNotes.isNotEmpty() && incomingNotes != existingNotes
+
+        val kind = when {
+            !hasSameUrl && (whiteDiffers || blackDiffers || dateDiffers || resultDiffers) ->
+                DuplicateMatchKind.DIFFERENT_CONTEXT
+            hasAnnotationRevision ->
+                DuplicateMatchKind.ANNOTATED_REVISION
+            else ->
+                DuplicateMatchKind.EXACT_OR_SAME_GAME
+        }
+
+        return DuplicateMatchInfo(
+            kind = kind,
+            existingSummary = formatComparisonSummary(existingMeta),
+            incomingSummary = formatComparisonSummary(incomingMeta)
+        )
+    }
+
+    private fun formatComparisonSummary(meta: PgnMetadata): String {
+        val players = if (meta.whiteName != null || meta.blackName != null) {
+            "${meta.whiteName ?: "?"} – ${meta.blackName ?: "?"}"
+        } else {
+            "Без имён игроков"
+        }
+        val extra = listOfNotNull(
+            meta.dateLabel,
+            meta.result.takeIf { it != PgnResult.ONGOING }?.displaySymbol()
+        ).joinToString(" · ")
+        return if (extra.isEmpty()) players else "$players ($extra)"
+    }
+
+    /**
+     * Извлекает нормализованную подпись комментариев, вариантов и оценочных знаков из PGN-текста ходов,
+     * отбрасывая технические теги `[%clk ...]`, `[%eval ...]`, `[%emt ...]`, `[%cal ...]`, `[%csl ...]`.
+     */
+    internal fun extractAnnotationSignature(movetext: String): String {
+        val parts = mutableListOf<String>()
+        val braceBuf = StringBuilder()
+        val parenBuf = StringBuilder()
+        val tokenBuf = StringBuilder()
+        var inBrace = false
+        var inLineComment = false
+        var parenDepth = 0
+
+        fun flushMainToken() {
+            if (tokenBuf.isEmpty()) return
+            val token = tokenBuf.toString()
+            tokenBuf.setLength(0)
+            if (NAG_TOKEN_REGEX.matches(token)) {
+                parts.add("nag:$token")
+            } else {
+                val trailing = TRAILING_ANNOTATION_REGEX.find(token)?.value
+                if (!trailing.isNullOrEmpty()) {
+                    parts.add("mark:$trailing")
+                }
+            }
+        }
+
+        fun recordComment(raw: String) {
+            val cleaned = raw
+                .replace(Regex("""\[%(?:clk|eval|emt|cal|csl)\s+[^\]]*]""", RegexOption.IGNORE_CASE), " ")
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
+            if (cleaned.isNotEmpty()) {
+                parts.add("c:$cleaned")
+            }
+        }
+
+        for (ch in movetext) {
+            if (inLineComment) {
+                if (ch == '\n') {
+                    inLineComment = false
+                    recordComment(braceBuf.toString())
+                    braceBuf.setLength(0)
+                } else {
+                    braceBuf.append(ch)
+                }
+                continue
+            }
+            if (inBrace) {
+                if (ch == '}') {
+                    inBrace = false
+                    if (parenDepth == 0) {
+                        recordComment(braceBuf.toString())
+                        braceBuf.setLength(0)
+                    } else {
+                        parenBuf.append('{').append(braceBuf).append('}')
+                        braceBuf.setLength(0)
+                    }
+                } else {
+                    braceBuf.append(ch)
+                }
+                continue
+            }
+            if (parenDepth > 0) {
+                if (ch == '{') {
+                    inBrace = true
+                    braceBuf.setLength(0)
+                } else if (ch == '(') {
+                    parenDepth++
+                    parenBuf.append(ch)
+                } else if (ch == ')') {
+                    parenDepth--
+                    if (parenDepth == 0) {
+                        val normVar = parenBuf.toString().replace(WHITESPACE_REGEX, " ").trim()
+                        if (normVar.isNotEmpty()) parts.add("v:$normVar")
+                        parenBuf.setLength(0)
+                    } else {
+                        parenBuf.append(ch)
+                    }
+                } else {
+                    parenBuf.append(ch)
+                }
+                continue
+            }
+            when {
+                ch == '{' -> {
+                    flushMainToken()
+                    inBrace = true
+                    braceBuf.setLength(0)
+                }
+                ch == ';' -> {
+                    flushMainToken()
+                    inLineComment = true
+                    braceBuf.setLength(0)
+                }
+                ch == '(' -> {
+                    flushMainToken()
+                    parenDepth = 1
+                    parenBuf.setLength(0)
+                }
+                ch.isWhitespace() -> flushMainToken()
+                else -> tokenBuf.append(ch)
+            }
+        }
+        flushMainToken()
+        if (inLineComment && braceBuf.isNotEmpty()) {
+            recordComment(braceBuf.toString())
+        }
+        return parts.joinToString("|")
+    }
+
     private fun computeCanonicalFingerprint(
         metadata: PgnMetadata,
         startFen: String?,
@@ -635,10 +847,13 @@ object PgnParser {
         val plyCount = extracted.sanTokens.size
         val fullMoveCount = if (plyCount == 0) 0 else (plyCount + if (startSideIsWhite) 1 else 2) / 2
 
-        val resolvedResult = if (metadata.result != PgnResult.ONGOING) {
-            metadata.result
-        } else {
-            extracted.trailingResult
+        val hasResultConflict = metadata.result != PgnResult.ONGOING &&
+            extracted.trailingResult != PgnResult.ONGOING &&
+            metadata.result != extracted.trailingResult
+        val resolvedResult = when {
+            hasResultConflict -> PgnResult.ONGOING
+            metadata.result != PgnResult.ONGOING -> metadata.result
+            else -> extracted.trailingResult
         }
         val outcome = resolvedResult.forPlayer(game.playerColor)
 
@@ -663,21 +878,30 @@ object PgnParser {
         val speedCategory = tcInfo?.category ?: TimeControlCategory.UNKNOWN
         val timeControlLabel = tcInfo?.fullLabel ?: "Без контроля"
 
-        // Дебют: сначала из тегов (у новых партий там уже русское название), иначе быстрый поиск по первым ходам
+        // Дебют: сначала из тегов (включая локализованный [Opening] / [ECOUrl]), иначе быстрый поиск по первым ходам
         var eco = metadata.eco
         var openingName = metadata.openingName
-        if (openingName == null && metadata.startFen == null && extracted.sanTokens.isNotEmpty()) {
+        if (metadata.startFen == null && extracted.sanTokens.isNotEmpty() &&
+            (openingName == null || ':' !in openingName)
+        ) {
             val detected = detectOpeningFast(extracted.sanTokens)
             if (detected != null) {
                 eco = eco ?: detected.first
-                openingName = detected.second
+                if (openingName == null || ':' in detected.second) {
+                    openingName = detected.second
+                }
             }
+        }
+        if (openingName == null && eco != null) {
+            openingName = OpeningDatabase.ecoFallbackName(eco)
+                ?: OpeningDatabase.findByEco(eco).firstOrNull()?.name
         }
         val openingLabel = formatOpeningLabel(eco, openingName)
 
         val clockSummary = buildClockSummary(extracted.clocksSecondsByPly, startSideIsWhite)
 
-        val dateLabel = metadata.dateLabel ?: formatEpochMillisDate(game.playedAt)
+        val dateLabel = metadata.dateLabel
+            ?: if (game.playedAt <= 0L) "Дата игры неизвестна" else formatEpochMillisDate(game.playedAt)
 
         return GameCardInfo(
             title = title,
@@ -703,7 +927,9 @@ object PgnParser {
             plyCount = plyCount,
             fullMoveCount = fullMoveCount,
             hasClockData = clockSummary.hasData,
-            playerTimeTroubleMoves = clockSummary.timeTroubleMovesFor(game.playerColor)
+            playerTimeTroubleMoves = clockSummary.timeTroubleMovesFor(game.playerColor),
+            hasResultConflict = hasResultConflict,
+            rawOpeningName = metadata.rawOpeningName
         )
     }
 
@@ -950,11 +1176,13 @@ object PgnParser {
 
         val openingBase = tag("Opening")?.takeIf { it.isNotEmpty() && it != "?" }
         val variation = tag("Variation")?.takeIf { it.isNotEmpty() && it != "?" }
-        val openingName = when {
+        val rawCombinedOpening = when {
             openingBase != null && variation != null && !openingBase.contains(variation, ignoreCase = true) ->
                 "$openingBase: $variation"
             else -> openingBase
         }
+        val openingName = OpeningDatabase.translateOpeningName(rawCombinedOpening)
+            ?: OpeningDatabase.parseEcoUrlOpeningName(tag("ECOUrl"))
 
         val timeControl = parseTimeControl(tag("TimeControl"), fromPgnTag = true)
 
@@ -997,7 +1225,8 @@ object PgnParser {
             playedAtMillis = playedAtMillis,
             dateLabel = dateLabel,
             startFen = startFen,
-            variant = variant
+            variant = variant,
+            rawOpeningName = rawCombinedOpening
         )
 
         return metadata to movetext.toString()
@@ -1034,7 +1263,7 @@ object PgnParser {
                 trailingResult = PgnResult.fromString(raw)
                 return
             }
-            if (PURE_MOVE_NUMBER_REGEX.matches(raw) || NAG_TOKEN_REGEX.matches(raw)) {
+            if (PURE_MOVE_NUMBER_REGEX.matches(raw) || NAG_TOKEN_REGEX.matches(raw) || raw == "e.p.") {
                 return
             }
             // Склеенная запись номера и хода: "1.e4", "12...Nxd5"
@@ -1255,11 +1484,13 @@ object PgnParser {
 
     fun formatOpeningLabel(eco: String?, openingName: String?): String? {
         val e = eco?.trim()?.takeIf { it.isNotEmpty() }
-        val n = openingName?.trim()?.takeIf { it.isNotEmpty() }
+        val n = OpeningDatabase.translateOpeningName(openingName)
+            ?: OpeningDatabase.ecoFallbackName(e)
+            ?: e?.let { OpeningDatabase.findByEco(it).firstOrNull()?.name }
         return when {
             e != null && n != null -> "$e · $n"
             n != null -> n
-            e != null -> "ECO $e"
+            e != null -> "Дебют $e"
             else -> null
         }
     }

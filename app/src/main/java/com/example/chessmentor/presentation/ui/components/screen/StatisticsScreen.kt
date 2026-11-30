@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -26,13 +25,16 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -46,12 +48,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import com.example.chessmentor.R
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -59,7 +62,6 @@ import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.presentation.ui.components.BrandEmptyState
 import com.example.chessmentor.presentation.ui.components.ListSkeleton
-import com.example.chessmentor.presentation.ui.components.SkeletonBox
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.pgn.PgnParser
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator
@@ -96,9 +98,10 @@ fun StatisticsScreen(
     container: AppContainer,
     onPracticeWeakPatterns: (() -> Unit)? = null,
     onStartTraining: ((TrainingMode) -> Unit)? = null,
-    onOpenGamesLibrary: ((query: String, color: ChessColor?) -> Unit)? = null,
+    onOpenGamesLibrary: ((query: String, color: ChessColor?, period: StatsPeriod) -> Unit)? = null,
     onOpenGameById: ((Long) -> Unit)? = null,
-    onNavigateToUpload: (() -> Unit)? = null
+    onNavigateToUpload: (() -> Unit)? = null,
+    onOpenTimeTroubleEpisode: ((gameId: Long, moveIndex: Int?) -> Unit)? = null
 ) {
     val factory = remember(container) { ChessMentorViewModelFactory(container) }
     val statisticsViewModel: StatisticsViewModel = viewModel(factory = factory)
@@ -129,6 +132,9 @@ fun StatisticsScreen(
         retry = statisticsViewModel::refresh
     ) { stats ->
         val report = stats.gameAnalytics
+        val periodOpenGamesLibrary = onOpenGamesLibrary?.let { fn ->
+            { query: String, color: ChessColor? -> fn(query, color, stats.period) }
+        }
         val emptyPeriod = stats.totalGames == 0 && stats.totalGamesAllTime > 0 && stats.period != StatsPeriod.ALL
         // ==================== ВКЛАДКИ РАЗДЕЛОВ ====================
         item(key = "section_tabs") {
@@ -162,8 +168,9 @@ fun StatisticsScreen(
                     item(key = "coaching_plan") {
                         CoachingPlanCard(
                             actions = stats.coachingActions,
+                            analyzedGamesCount = stats.analyzedGames,
                             onStartTraining = launchTraining,
-                            onOpenGamesLibrary = onOpenGamesLibrary,
+                            onOpenGamesLibrary = periodOpenGamesLibrary,
                             onOpenGameById = onOpenGameById
                         )
                     }
@@ -227,7 +234,8 @@ fun StatisticsScreen(
                         TimeControlsAndClockCard(
                             timeControls = report.timeControls,
                             timeTrouble = report.timeTrouble,
-                            onTrainVision = launchTraining?.let { fn -> { fn(TrainingMode.PatternVision) } }
+                            onTrainVision = launchTraining?.let { fn -> { fn(TrainingMode.PatternVision) } },
+                            onOpenEpisode = onOpenTimeTroubleEpisode
                         )
                     }
                 }
@@ -280,7 +288,7 @@ fun StatisticsScreen(
                                 color = repertoireColor,
                                 best = bestForColor,
                                 weakest = weakestForColor,
-                                onOpenLibrary = onOpenGamesLibrary
+                                onOpenLibrary = periodOpenGamesLibrary
                             )
                         }
                     }
@@ -295,8 +303,9 @@ fun StatisticsScreen(
                         OpeningLinesListCard(
                             color = repertoireColor,
                             lines = activeLines,
-                            onOpenLibrary = onOpenGamesLibrary,
-                            onOpenGameById = onOpenGameById
+                            onOpenLibrary = periodOpenGamesLibrary,
+                            onOpenGameById = onOpenGameById,
+                            period = stats.period
                         )
                     }
 
@@ -304,7 +313,7 @@ fun StatisticsScreen(
                         item(key = "eco_families") {
                             EcoVolumesCard(
                                 families = report.repertoire.ecoFamilies,
-                                onSearchEco = onOpenGamesLibrary?.let { fn -> { code -> fn(code, null) } }
+                                onSearchEco = periodOpenGamesLibrary?.let { fn -> { code -> fn(code, null) } }
                             )
                         }
                     }
@@ -372,9 +381,17 @@ internal fun StatisticsPeriodLayout(
     content: LazyListScope.(GetUserStatisticsUseCase.UserStatistics) -> Unit
 ) {
     val report = cached?.takeIf { it.period == selected }
-    LazyColumn(Modifier.fillMaxSize().padding(paddingValues),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val layoutDirection = LocalLayoutDirection.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = 12.dp + paddingValues.calculateTopPadding(),
+            bottom = 12.dp + paddingValues.calculateBottomPadding(),
+            start = 16.dp + paddingValues.calculateStartPadding(layoutDirection),
+            end = 16.dp + paddingValues.calculateEndPadding(layoutDirection)
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item(key = "period_bar") { PeriodSelectorRow(selected, refreshing, select, retry) }
         if (error != null) item(key = "refresh_error") {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
@@ -382,7 +399,10 @@ internal fun StatisticsPeriodLayout(
                     Text(if (report == null) "Не удалось загрузить отчёт: ${selected.displayName}"
                          else "Отчёт не обновлён: ${selected.displayName}", style = MaterialTheme.typography.titleMedium)
                     Text(error, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = retry) { Text("Повторить") }
+                    TextButton(
+                        onClick = retry,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Повторить") }
                 }
             }
         }
@@ -414,6 +434,7 @@ private fun PeriodSelectorRow(
                 FilterChip(
                     selected = selectedPeriod == period,
                     onClick = { onSelectPeriod(period) },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     label = {
                         Text(
                             text = period.displayName,
@@ -431,7 +452,12 @@ private fun PeriodSelectorRow(
             modifier = Modifier.size(48.dp)
         ) {
             if (isRefreshing) {
-                SkeletonBox(modifier = Modifier.size(18.dp).semantics { contentDescription = "Загружаем статистику" })
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .semantics { contentDescription = "Загружаем статистику" },
+                    strokeWidth = 2.dp
+                )
             } else {
                 Icon(
                     imageVector = Icons.Default.Refresh,
@@ -443,6 +469,7 @@ private fun PeriodSelectorRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SectionSegmentedBar(
     selected: StatisticsSection,
@@ -455,73 +482,122 @@ private fun SectionSegmentedBar(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(4.dp)
         ) {
-            StatisticsSection.entries.forEach { section ->
-                val isSelected = section == selected
-                val badge = when (section) {
-                    StatisticsSection.OVERVIEW -> null
-                    StatisticsSection.OPENINGS -> openingsCount.takeIf { it > 0 }?.toString()
-                    StatisticsSection.TACTICS -> dueCount.takeIf { it > 0 }?.toString()
-                }
-                Surface(
-                    onClick = { onSelect(section) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    shadowElevation = if (isSelected) 2.dp else 0.dp
+            val fontScale = LocalDensity.current.fontScale
+            val useCompactWrap = maxWidth < (290 * fontScale).dp
+            if (useCompactWrap) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 9.dp, horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = section.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    StatisticsSection.entries.forEach { section ->
+                        SectionSegmentItem(
+                            section = section,
+                            isSelected = section == selected,
+                            openingsCount = openingsCount,
+                            dueCount = dueCount,
+                            onSelect = { onSelect(section) },
+                            modifier = Modifier
                         )
-                        if (badge != null) {
-                            Spacer(Modifier.width(5.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                }
-                            ) {
-                                Text(
-                                    text = badge,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    }
-                                )
-                            }
-                        }
                     }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatisticsSection.entries.forEach { section ->
+                        SectionSegmentItem(
+                            section = section,
+                            isSelected = section == selected,
+                            openingsCount = openingsCount,
+                            dueCount = dueCount,
+                            onSelect = { onSelect(section) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionSegmentItem(
+    section: StatisticsSection,
+    isSelected: Boolean,
+    openingsCount: Int,
+    dueCount: Int,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val badge = when (section) {
+        StatisticsSection.OVERVIEW -> null
+        StatisticsSection.OPENINGS -> openingsCount.takeIf { it > 0 }?.toString()
+        StatisticsSection.TACTICS -> dueCount.takeIf { it > 0 }?.toString()
+    }
+    Surface(
+        onClick = onSelect,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                selected = isSelected
+                role = Role.Tab
+                if (isSelected) {
+                    stateDescription = "Выбран раздел"
+                }
+            },
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            Color.Transparent
+        },
+        shadowElevation = if (isSelected) 2.dp else 0.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = section.title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (badge != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    }
+                ) {
+                    Text(
+                        text = badge,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
                 }
             }
         }
@@ -552,7 +628,10 @@ private fun EmptyPeriodNoticeCard(
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onShowAllTime) {
+            TextButton(
+                onClick = onShowAllTime,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Всё время")
             }
         }
@@ -704,6 +783,7 @@ private fun SummaryMetric(label: String, detail: String? = null) {
 @Composable
 private fun CoachingPlanCard(
     actions: List<CoachingAction>,
+    analyzedGamesCount: Int = 0,
     onStartTraining: ((TrainingMode) -> Unit)?,
     onOpenGamesLibrary: ((query: String, color: ChessColor?) -> Unit)?,
     onOpenGameById: ((Long) -> Unit)?
@@ -732,11 +812,33 @@ private fun CoachingPlanCard(
                 )
             }
 
+            if (analyzedGamesCount in 1..4) {
+                Text(
+                    text = "Выборка пока мала ($analyzedGamesCount разобр.) — рекомендации уточнятся по мере анализа новых партий.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             actions.forEachIndexed { idx, action ->
                 if (idx > 0) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (idx == 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "Главный следующий шаг",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = action.title,
                         style = MaterialTheme.typography.bodyMedium,
@@ -763,8 +865,8 @@ private fun CoachingPlanCard(
                     if (clickHandler != null && !action.actionLabel.isNullOrBlank()) {
                         FilledTonalButton(
                             onClick = clickHandler,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text(action.actionLabel, style = MaterialTheme.typography.labelMedium)
                         }
@@ -828,7 +930,11 @@ private fun AccuracyTrendCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Последние ${points.size} разобранных · скользящая средняя (5)",
+                            text = if (points.size < 5) {
+                                "Выборка: ${points.size} разобранных (для тренда нужно от 5)"
+                            } else {
+                                "Последние ${points.size} разобранных · скользящая средняя (5)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -842,7 +948,7 @@ private fun AccuracyTrendCard(
                         color = badgeColor.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = "$sign${formatPct(delta)}%",
+                            text = "$sign${formatPct(delta)} п.п.",
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
@@ -869,15 +975,26 @@ private fun AccuracyTrendCard(
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End
                 ) {
-                    Text("100%", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${((yMin + yMax) / 2f).roundToInt()}%", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${yMin.roundToInt()}%", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("100%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${((yMin + yMax) / 2f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${yMin.roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                val trendText = when (direction) {
+                    TrendDirection.IMPROVING -> "рост точности"
+                    TrendDirection.DECLINING -> "снижение точности"
+                    else -> "без резких изменений"
+                }
+                val chartSummaryDescription = buildString {
+                    append("График динамики точности по ${points.size} партиям, тренд: $trendText.")
+                    append(" Выбрана партия против ${selected.opponentLabel}: точность ${formatPct(selected.accuracy)}%.")
                 }
 
                 Canvas(
                     modifier = Modifier
                         .weight(1f)
                         .height(145.dp)
+                        .semantics { contentDescription = chartSummaryDescription }
                         .pointerInput(points) {
                             detectTapGestures { tap ->
                                 if (points.size == 1) {
@@ -1037,7 +1154,8 @@ private fun AccuracyTrendCard(
                     if (targetId != null && onOpenGameById != null) {
                         TextButton(
                             onClick = { onOpenGameById(targetId) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(Icons.Default.Insights, contentDescription = "Разбор партии", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1071,22 +1189,45 @@ private fun ColorSplitComparisonCard(
                 fontWeight = FontWeight.Bold
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ColorSideTile(
-                    modifier = Modifier.weight(1f),
-                    icon = "♔",
-                    perf = white,
-                    onClick = { onOpenColorRepertoire(ChessColor.WHITE) }
-                )
-                ColorSideTile(
-                    modifier = Modifier.weight(1f),
-                    icon = "♚",
-                    perf = black,
-                    onClick = { onOpenColorRepertoire(ChessColor.BLACK) }
-                )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackColors = maxWidth < (260 * LocalDensity.current.fontScale).dp
+                if (stackColors) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ColorSideTile(
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = "♔",
+                            perf = white,
+                            onClick = { onOpenColorRepertoire(ChessColor.WHITE) }
+                        )
+                        ColorSideTile(
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = "♚",
+                            perf = black,
+                            onClick = { onOpenColorRepertoire(ChessColor.BLACK) }
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ColorSideTile(
+                            modifier = Modifier.weight(1f),
+                            icon = "♔",
+                            perf = white,
+                            onClick = { onOpenColorRepertoire(ChessColor.WHITE) }
+                        )
+                        ColorSideTile(
+                            modifier = Modifier.weight(1f),
+                            icon = "♚",
+                            perf = black,
+                            onClick = { onOpenColorRepertoire(ChessColor.BLACK) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -1101,7 +1242,7 @@ private fun ColorSideTile(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -1196,20 +1337,32 @@ private fun GamePhaseCard(phases: PhaseOverview) {
         ) {
             Column {
                 Text(
-                    text = "Точность по фазам партии",
+                    text = "Точность по отрезкам партии",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 val weak = phases.weakest
                 val strong = phases.strongest
+                val comparableCount = phases.all.count { it.accuracy != null && it.movesCount >= 4 }
                 if (weak?.accuracy != null && strong?.accuracy != null) {
                     Text(
-                        text = "Лучшая: ${strong.phase.displayName} (${strong.accuracy.roundToInt()}%) · " +
+                        text = "Лучший отрезок: ${strong.phase.displayName} (${strong.accuracy.roundToInt()}%) · " +
                             "Зона роста: ${weak.phase.displayName} (${weak.accuracy.roundToInt()}%)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                } else if (comparableCount >= 2) {
+                    Text(
+                        text = "Показатели по отрезкам близкие — явного перекоса нет",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
+                Text(
+                    text = "Группировка по номеру хода (ориентировочно без учёта размена ферзей)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             phases.all.forEach { phase ->
@@ -1222,6 +1375,7 @@ private fun GamePhaseCard(phases: PhaseOverview) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhaseProgressRow(
     perf: PhasePerformance,
@@ -1239,12 +1393,13 @@ private fun PhaseProgressRow(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = perf.phase.displayName,
@@ -1337,25 +1492,17 @@ private fun MoveQualityBreakdownCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    QualityBadgeChip(Modifier.weight(1f), "!! / !", quality.brilliant + quality.great, LocalChessPalette.current.brilliant)
-                    QualityBadgeChip(Modifier.weight(1f), "Лучшие", quality.best, LocalChessPalette.current.positive)
-                    QualityBadgeChip(Modifier.weight(1f), "Хорошие", quality.excellent + quality.good, LocalChessPalette.current.positive)
-                    QualityBadgeChip(Modifier.weight(1f), "Теория", quality.book, LocalChessPalette.current.theory)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    QualityBadgeChip(Modifier.weight(1f), "Неточн. ?!", quality.inaccuracy, LocalChessPalette.current.caution)
-                    QualityBadgeChip(Modifier.weight(1f), "Ошибки ?", quality.mistake, LocalChessPalette.current.caution)
-                    QualityBadgeChip(Modifier.weight(1f), "Упущено", quality.missedWin, LocalChessPalette.current.negative)
-                    QualityBadgeChip(Modifier.weight(1f), "Зевки ??", quality.blunder, LocalChessPalette.current.negative)
-                }
+                val chips = listOf(
+                    Triple("!! / !", quality.brilliant + quality.great, LocalChessPalette.current.brilliant),
+                    Triple("Лучшие", quality.best, LocalChessPalette.current.positive),
+                    Triple("Хорошие", quality.excellent + quality.good, LocalChessPalette.current.positive),
+                    Triple("Теория", quality.book, LocalChessPalette.current.theory),
+                    Triple("Неточн. ?!", quality.inaccuracy, LocalChessPalette.current.inaccuracy),
+                    Triple("Ошибки ?", quality.mistake, LocalChessPalette.current.caution),
+                    Triple("Упущено", quality.missedWin, LocalChessPalette.current.negative),
+                    Triple("Зевки ??", quality.blunder, LocalChessPalette.current.negative)
+                )
+                QualityBadgeGrid(items = chips)
 
                 val punishPct = quality.opponentBlunderPunishPercent
                 if (punishPct != null) {
@@ -1372,7 +1519,8 @@ private fun MoveQualityBreakdownCard(
                         ) {
                             Text(
                                 text = "Наказание зевков соперника",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = "$punishPct% (${quality.opponentBlundersPunished}/${quality.opponentBlundersTotal})",
@@ -1384,13 +1532,38 @@ private fun MoveQualityBreakdownCard(
                     }
                 }
             } else {
+                QualityBadgeGrid(
+                    items = listOf(
+                        Triple("Зевки ??", fallbackBlunders, LocalChessPalette.current.negative),
+                        Triple("Ошибки ?", fallbackMistakes, LocalChessPalette.current.caution),
+                        Triple("Неточн. ?!", fallbackInaccuracies, LocalChessPalette.current.inaccuracy)
+                    ),
+                    columnsWhenWide = 3
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityBadgeGrid(
+    items: List<Triple<String, Int, Color>>,
+    columnsWhenWide: Int = 4
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val cols = if (maxWidth < (285 * LocalDensity.current.fontScale).dp) 2 else columnsWhenWide
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.chunked(cols).forEach { rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    QualityBadgeChip(Modifier.weight(1f), "Зевки ??", fallbackBlunders, LocalChessPalette.current.negative)
-                    QualityBadgeChip(Modifier.weight(1f), "Ошибки ?", fallbackMistakes, LocalChessPalette.current.caution)
-                    QualityBadgeChip(Modifier.weight(1f), "Неточн. ?!", fallbackInaccuracies, LocalChessPalette.current.caution)
+                    rowItems.forEach { (label, count, accent) ->
+                        QualityBadgeChip(Modifier.weight(1f), label, count, accent)
+                    }
+                    repeat(cols - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -1423,10 +1596,10 @@ private fun QualityBadgeChip(
             )
             Text(
                 text = label,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1439,7 +1612,8 @@ private fun QualityBadgeChip(
 private fun TimeControlsAndClockCard(
     timeControls: List<TimeControlPerformance>,
     timeTrouble: TimeTroubleReport,
-    onTrainVision: (() -> Unit)?
+    onTrainVision: (() -> Unit)?,
+    onOpenEpisode: ((gameId: Long, moveIndex: Int?) -> Unit)? = null
 ) {
     Card(shape = RoundedCornerShape(16.dp)) {
         Column(
@@ -1469,11 +1643,12 @@ private fun TimeControlsAndClockCard(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${tc.category.displayName} (${tc.gamesCount})",
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1485,6 +1660,7 @@ private fun TimeControlsAndClockCard(
                                     append("точн. ${it.roundToInt()}%")
                                 }
                             },
+                            textAlign = TextAlign.End,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1536,8 +1712,8 @@ private fun TimeControlsAndClockCard(
                             if ((timeTrouble.accuracyDropPercent ?: 0.0) >= 7.0 && onTrainVision != null) {
                                 TextButton(
                                     onClick = onTrainVision,
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Прокачать тактическую зоркость →", style = MaterialTheme.typography.labelMedium)
                                 }
@@ -1552,6 +1728,38 @@ private fun TimeControlsAndClockCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+
+                        val worstEp = timeTrouble.worstEpisode
+                        val fallbackGameId = timeTrouble.fallbackTimeTroubleGameId
+                        if (onOpenEpisode != null && worstEp != null) {
+                            Text(
+                                text = buildString {
+                                    append("Острый эпизод: ${worstEp.moveNumber}. ${worstEp.san} ")
+                                    append("(${worstEp.clockSeconds}с на часах")
+                                    if (worstEp.evalLoss > 0) {
+                                        append(", потеря ${String.format(Locale.US, "%.1f", worstEp.evalLoss / 100.0)} п.")
+                                    }
+                                    append(" · против ${worstEp.opponentLabel})")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { onOpenEpisode(worstEp.gameId, worstEp.moveIndex) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Разобрать ход ${worstEp.moveNumber}. ${worstEp.san} →", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else if (onOpenEpisode != null && fallbackGameId != null) {
+                            TextButton(
+                                onClick = { onOpenEpisode(fallbackGameId, null) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Открыть партию с цейтнотом →", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -1593,7 +1801,7 @@ private fun DailyActivityCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Партий: $totalGames14 · Решено задач: $totalSolved14",
+                        text = "Сыграно по дате PGN: $totalGames14 · Решено задач: $totalSolved14",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1677,17 +1885,17 @@ private fun DailyActivityCard(
             ) {
                 Text(
                     text = points.firstOrNull()?.dayLabel.orEmpty(),
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = "■ партии   ■ задачи",
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = "Сегодня (${points.lastOrNull()?.dayLabel.orEmpty()})",
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1747,39 +1955,79 @@ private fun RepertoireOverviewBanner(
             }
 
             // Переключатель репертуара За белых / За чёрных
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val whiteCount = repertoire.whiteOpenings.sumOf { it.gamesCount }
                 val blackCount = repertoire.blackOpenings.sumOf { it.gamesCount }
-
-                FilterChip(
-                    selected = selectedColor == ChessColor.WHITE,
-                    onClick = { onSelectColor(ChessColor.WHITE) },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text(
-                            text = "♔ За белых ($whiteCount)",
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            fontWeight = FontWeight.SemiBold
+                val stackSideChips = maxWidth < (260 * LocalDensity.current.fontScale).dp
+                if (stackSideChips) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedColor == ChessColor.WHITE,
+                            onClick = { onSelectColor(ChessColor.WHITE) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            label = {
+                                Text(
+                                    text = "♔ За белых ($whiteCount)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = selectedColor == ChessColor.BLACK,
+                            onClick = { onSelectColor(ChessColor.BLACK) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            label = {
+                                Text(
+                                    text = "♚ За чёрных ($blackCount)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         )
                     }
-                )
-                FilterChip(
-                    selected = selectedColor == ChessColor.BLACK,
-                    onClick = { onSelectColor(ChessColor.BLACK) },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text(
-                            text = "♚ За чёрных ($blackCount)",
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center,
-                            fontWeight = FontWeight.SemiBold
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedColor == ChessColor.WHITE,
+                            onClick = { onSelectColor(ChessColor.WHITE) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            label = {
+                                Text(
+                                    text = "♔ За белых ($whiteCount)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = selectedColor == ChessColor.BLACK,
+                            onClick = { onSelectColor(ChessColor.BLACK) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            label = {
+                                Text(
+                                    text = "♚ За чёрных ($blackCount)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         )
                     }
-                )
+                }
             }
         }
     }
@@ -1828,6 +2076,7 @@ private fun SpotlightOpeningBanner(
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Row(
@@ -1854,7 +2103,7 @@ private fun SpotlightOpeningBanner(
                     text = line.displayTitle(),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -1879,7 +2128,8 @@ private fun OpeningLinesListCard(
     color: ChessColor,
     lines: List<OpeningLineStat>,
     onOpenLibrary: ((query: String, color: ChessColor?) -> Unit)?,
-    onOpenGameById: ((Long) -> Unit)?
+    onOpenGameById: ((Long) -> Unit)?,
+    period: StatsPeriod = StatsPeriod.ALL
 ) {
     val sideTitle = if (color == ChessColor.WHITE) "Репертуар белыми" else "Репертуар чёрными"
     var expandedKey by remember(color) { mutableStateOf<String?>(null) }
@@ -1917,7 +2167,8 @@ private fun OpeningLinesListCard(
                         onOpenLibrary = onOpenLibrary?.let { fn -> { fn(line.searchQuery, color) } },
                         onOpenLatestGame = line.latestGameId?.let { gid ->
                             onOpenGameById?.let { fn -> { fn(gid) } }
-                        }
+                        },
+                        period = period
                     )
                 }
             }
@@ -1925,17 +2176,20 @@ private fun OpeningLinesListCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OpeningLineItem(
     line: OpeningLineStat,
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenLibrary: (() -> Unit)?,
-    onOpenLatestGame: (() -> Unit)?
+    onOpenLatestGame: (() -> Unit)?,
+    period: StatsPeriod = StatsPeriod.ALL
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onToggle),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1964,7 +2218,7 @@ private fun OpeningLineItem(
                     text = line.openingName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = if (expanded) 2 else 1,
+                    maxLines = if (expanded) 3 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -1992,7 +2246,7 @@ private fun OpeningLineItem(
                 )
                 Text(
                     text = "+${line.wins}=${line.draws}−${line.losses}",
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2055,23 +2309,33 @@ private fun OpeningLineItem(
                 }
 
                 if (onOpenLibrary != null || onOpenLatestGame != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         if (onOpenLibrary != null) {
                             FilledTonalButton(
                                 onClick = onOpenLibrary,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Search, contentDescription = "Все партии", modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Все партии (${line.gamesCount})", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = if (period == StatsPeriod.ALL) {
+                                        "Все партии (${line.gamesCount})"
+                                    } else {
+                                        "Партии за период (${line.gamesCount})"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
                         }
                         if (onOpenLatestGame != null) {
                             OutlinedButton(
                                 onClick = onOpenLatestGame,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Последняя", style = MaterialTheme.typography.labelMedium)
                             }
@@ -2105,6 +2369,7 @@ private fun EcoVolumesCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .then(
                             if (onSearchEco != null) {
@@ -2140,7 +2405,7 @@ private fun EcoVolumesCard(
                         )
                         Text(
                             text = fam.subtitle,
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2161,7 +2426,7 @@ private fun EcoVolumesCard(
                         fam.averageAccuracy?.let {
                             Text(
                                 text = "точн. ${it.roundToInt()}%",
-                                fontSize = 10.sp,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -2224,15 +2489,14 @@ private fun TacticalOverviewCard(
             }
 
             // Карточки интервальной памяти SM-2
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                QualityBadgeChip(Modifier.weight(1f), "Закреплено", training.masteredExercisesCount, LocalChessPalette.current.positive)
-                QualityBadgeChip(Modifier.weight(1f), "В изучении", training.inLearningCount, LocalChessPalette.current.insight)
-                QualityBadgeChip(Modifier.weight(1f), "К повтору", training.dueForReviewCount, LocalChessPalette.current.caution)
-                QualityBadgeChip(Modifier.weight(1f), "Из партий", training.personalMistakeExercises, LocalChessPalette.current.brilliant)
-            }
+            QualityBadgeGrid(
+                items = listOf(
+                    Triple("Закреплено", training.masteredExercisesCount, LocalChessPalette.current.positive),
+                    Triple("В изучении", training.inLearningCount, LocalChessPalette.current.insight),
+                    Triple("К повтору", training.dueForReviewCount, LocalChessPalette.current.caution),
+                    Triple("Из партий", training.personalMistakeExercises, LocalChessPalette.current.brilliant)
+                )
+            )
 
             if (training.totalAttempts > 0) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -2260,30 +2524,54 @@ private fun TacticalOverviewCard(
             TrainingRatingMetric(currentRating, training)
 
             if (onStartTraining != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val primaryMode = when {
-                        training.dueForReviewCount > 0 -> TrainingMode.WeakPatterns
-                        training.personalMistakeExercises > 0 -> TrainingMode.MyMistakes
-                        else -> TrainingMode.SmartSession
-                    }
-                    val primaryText = when {
-                        training.dueForReviewCount > 0 -> "Повторить (${training.dueForReviewCount})"
-                        training.personalMistakeExercises > 0 -> "Мои ошибки (${training.personalMistakeExercises})"
-                        else -> "Сессия 10"
-                    }
-                    Button(
-                        onClick = { onStartTraining(primaryMode) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { onStartTraining(TrainingMode.SmartSession) }
-                    ) {
-                        Text("Сессия 10")
+                val primaryMode = when {
+                    training.dueForReviewCount > 0 -> TrainingMode.WeakPatterns
+                    training.personalMistakeExercises > 0 -> TrainingMode.MyMistakes
+                    else -> TrainingMode.SmartSession
+                }
+                val primaryText = when {
+                    training.dueForReviewCount > 0 -> "Повторить (${training.dueForReviewCount})"
+                    training.personalMistakeExercises > 0 -> "Мои ошибки (${training.personalMistakeExercises})"
+                    else -> "Сессия 10"
+                }
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackActions = maxWidth < (240 * LocalDensity.current.fontScale).dp
+                    if (stackActions) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartTraining(primaryMode) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text(primaryText)
+                            }
+                            OutlinedButton(
+                                onClick = { onStartTraining(TrainingMode.SmartSession) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text("Сессия 10")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartTraining(primaryMode) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text(primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { onStartTraining(TrainingMode.SmartSession) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Сессия 10")
+                            }
+                        }
                     }
                 }
             }
@@ -2450,6 +2738,7 @@ private fun PatternMasteryCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .then(
                             if (onStartTraining != null) {
                                 Modifier.clickable { onStartTraining(mode) }
@@ -2457,20 +2746,22 @@ private fun PatternMasteryCard(
                                 Modifier
                             }
                         ),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = item.pattern.displayName,
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "${item.masteryPercent}% (с 1-й: ${item.firstTryAccuracyPercent}%)",
+                            textAlign = TextAlign.End,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = color
@@ -2491,7 +2782,7 @@ private fun PatternMasteryCard(
             if (weakPatterns.isNotEmpty() && onStartTraining != null) {
                 FilledTonalButton(
                     onClick = { onStartTraining(TrainingMode.WeakPatterns) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Text("Отработать слабые мотивы")
                 }
@@ -2557,7 +2848,8 @@ private fun ProblemThemesCard(
                     if (onStartTraining != null) {
                         TextButton(
                             onClick = { onStartTraining(theme.suggestedMode) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text("Тренир.", style = MaterialTheme.typography.labelSmall)
                         }
@@ -2620,11 +2912,12 @@ private fun MetricInlineRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2632,7 +2925,8 @@ private fun MetricInlineRow(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
-            color = valueColor
+            color = valueColor,
+            textAlign = TextAlign.End
         )
     }
 }

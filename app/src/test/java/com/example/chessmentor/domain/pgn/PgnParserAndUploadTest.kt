@@ -292,4 +292,357 @@ class PgnParserAndUploadTest {
         )
         assertTrue(dupSingle is UploadGameUseCase.Result.Duplicate)
     }
+
+    @Test
+    fun splitGames_handlesMultiTagHeaderLinesAndInlineMovetext() {
+        val multiTagPgn = """
+            [White "Alice"] [Black "Bob"]
+            [Result "1-0"]
+
+            1. e4 e5 2. Nf3 Nc6 1-0
+
+            [White "Carol"] [Black "Dave"] 1. d4 d5 2. c4 e6 0-1
+        """.trimIndent()
+
+        val blocks = PgnParser.splitGames(multiTagPgn)
+        assertEquals(2, blocks.size)
+
+        val first = PgnParser.parseAndValidate(blocks[0])
+        val second = PgnParser.parseAndValidate(blocks[1])
+        assertTrue(first is PgnParser.ParseResult.Success)
+        assertTrue(second is PgnParser.ParseResult.Success)
+
+        val g1 = (first as PgnParser.ParseResult.Success).game
+        assertEquals("Alice", g1.metadata.whiteName)
+        assertEquals("Bob", g1.metadata.blackName)
+        assertEquals(4, g1.plyCount)
+
+        val g2 = (second as PgnParser.ParseResult.Success).game
+        assertEquals("Carol", g2.metadata.whiteName)
+        assertEquals("Dave", g2.metadata.blackName)
+        assertEquals(4, g2.plyCount)
+    }
+
+    @Test
+    fun parseAndValidate_andExtractGameCardInfo_ignoreStandaloneEnPassantToken() {
+        val epPgn = """
+            [White "Alpha"]
+            [Black "Beta"]
+            [Result "*"]
+
+            1. e4 c5 2. e5 d5 3. exd6 e.p. Qxd6 *
+        """.trimIndent()
+
+        val res = PgnParser.parseAndValidate(epPgn)
+        assertTrue("Expected success, got $res", res is PgnParser.ParseResult.Success)
+        val parsed = (res as PgnParser.ParseResult.Success).game
+        assertEquals(6, parsed.plyCount)
+
+        val card = PgnParser.extractGameCardInfo(
+            Game(id = 1L, userId = 1L, pgnData = epPgn, playerColor = ChessColor.WHITE, playedAt = 1L)
+        )
+        assertEquals(6, card.plyCount)
+        assertEquals(3, card.fullMoveCount)
+    }
+
+    @Test
+    fun extractGameCardInfo_localizesChessComEcoUrlAndNeverExposesRawEcoFallback() {
+        val chessComPgn = """
+            [Event "Live Chess"]
+            [Site "Chess.com"]
+            [White "Hero"]
+            [Black "Opponent"]
+            [Result "1-0"]
+            [ECO "A40"]
+            [ECOUrl "https://www.chess.com/openings/Queens-Pawn-Opening-Horwitz-Defense-2.c4-e6"]
+
+            1. d4 e6 2. c4 b6 3. e4 Bb7 1-0
+        """.trimIndent()
+
+        val card = PgnParser.extractGameCardInfo(
+            Game(id = 7L, userId = 1L, pgnData = chessComPgn, playerColor = ChessColor.WHITE, playedAt = 1L)
+        )
+        assertEquals("A40", card.eco)
+        assertEquals("Дебют ферзевых пешек: защита Горвица", card.openingName)
+        assertEquals("A40 · Дебют ферзевых пешек: защита Горвица", card.openingLabel)
+
+        val bareEcoPgn = """
+            [White "Hero"]
+            [Black "Opponent"]
+            [ECO "A40"]
+            [Result "1/2-1/2"]
+
+            1/2-1/2
+        """.trimIndent()
+        val bareCard = PgnParser.extractGameCardInfo(
+            Game(id = 8L, userId = 1L, pgnData = bareEcoPgn, playerColor = ChessColor.WHITE, playedAt = 1L)
+        )
+        assertEquals("A40 · Дебют ферзевых пешек", bareCard.openingLabel)
+        assertFalse(bareCard.openingLabel!!.startsWith("ECO "))
+    }
+
+    @Test
+    fun parseAndValidate_detectsResultConflictAndDoesNotAssignWinner() {
+        val conflictedPgn = """
+            [White "Hero"]
+            [Black "Opponent"]
+            [Result "1-0"]
+
+            1. e4 e5 2. Nf3 Nc6 0-1
+        """.trimIndent()
+
+        val res = PgnParser.parseAndValidate(conflictedPgn)
+        assertTrue("Expected success, got $res", res is PgnParser.ParseResult.Success)
+        val parsed = (res as PgnParser.ParseResult.Success).game
+        assertTrue(parsed.hasResultConflict)
+        assertEquals(PgnParser.PgnResult.WHITE_WIN, parsed.headerResult)
+        assertEquals(PgnParser.PgnResult.BLACK_WIN, parsed.trailingResult)
+        assertEquals(PgnParser.PgnResult.ONGOING, parsed.metadata.result)
+
+        val conflictedCard = PgnParser.extractGameCardInfo(
+            Game(id = 10L, userId = 1L, pgnData = conflictedPgn, playerColor = ChessColor.WHITE, playedAt = 1L)
+        )
+        assertTrue(conflictedCard.hasResultConflict)
+        assertEquals(PgnParser.PlayerOutcome.UNKNOWN, conflictedCard.outcome)
+
+        // Контроль: согласованная сдача без мата (1-0 и 1-0) не считается конфликтом
+        val resignationPgn = """
+            [White "Hero"]
+            [Black "Opponent"]
+            [Result "1-0"]
+
+            1. e4 e5 2. Nf3 Nc6 1-0
+        """.trimIndent()
+        val okParsed = (PgnParser.parseAndValidate(resignationPgn) as PgnParser.ParseResult.Success).game
+        assertFalse(okParsed.hasResultConflict)
+        assertEquals(PgnParser.PgnResult.WHITE_WIN, okParsed.metadata.result)
+        val okCard = PgnParser.extractGameCardInfo(
+            Game(id = 11L, userId = 1L, pgnData = resignationPgn, playerColor = ChessColor.WHITE, playedAt = 1L)
+        )
+        assertFalse(okCard.hasResultConflict)
+        assertEquals(PgnParser.PlayerOutcome.WIN, okCard.outcome)
+    }
+
+    @Test
+    fun undatedPgn_setsPlayedAtZeroAndDisplaysUnknownDateLabel() = runBlocking {
+        val userRepo = FakeUserRepository()
+        val gameRepo = FakeGameRepository()
+        val user = userRepo.save(
+            User(nickname = "Hero", email = "hero@example.com", passwordHash = "h", rating = 1400)
+        )
+        val useCase = UploadGameUseCase(gameRepo, userRepo)
+        val undatedPgn = """
+            [White "Hero"]
+            [Black "Rival"]
+            [Result "1-0"]
+
+            1. e4 e5 2. Nf3 Nc6 1-0
+        """.trimIndent()
+
+        val result = useCase.execute(
+            UploadGameUseCase.Input(
+                userId = user.id!!,
+                pgnData = undatedPgn,
+                playerColor = ChessColor.WHITE
+            )
+        )
+        assertTrue(result is UploadGameUseCase.Result.Success)
+        val saved = (result as UploadGameUseCase.Result.Success).game
+        assertEquals(0L, saved.playedAt)
+        val card = PgnParser.extractGameCardInfo(saved)
+        assertEquals("Дата игры неизвестна", card.dateLabel)
+    }
+
+    @Test
+    fun batchUpload_supportsStartOffsetForArchivesOver50GamesAndReportsPerEntryErrors() = runBlocking {
+        val userRepo = FakeUserRepository()
+        val gameRepo = FakeGameRepository()
+        val user = userRepo.save(
+            User(nickname = "Hero", email = "hero@example.com", passwordHash = "h", rating = 1400)
+        )
+        val useCase = UploadGameUseCase(gameRepo, userRepo)
+
+        val entries = (1..56).map { idx ->
+            if (idx == 53) {
+                """
+                [Site "https://lichess.org/GameNo53"]
+                [White "Hero"]
+                [Black "ErrorOpponent"]
+                [Result "1-0"]
+
+                1. e4 e5 2. Bh6 1-0
+                """.trimIndent()
+            } else {
+                """
+                [Site "https://lichess.org/GameNo$idx"]
+                [White "Hero"]
+                [Black "Opp$idx"]
+                [Result "1-0"]
+
+                1. e4 e5 2. Nf3 Nc6 1-0
+                """.trimIndent()
+            }
+        }
+        val archive = entries.joinToString("\n\n")
+
+        val firstPage = useCase.executeBatch(
+            UploadGameUseCase.BatchInput(
+                userId = user.id!!,
+                rawPgnArchive = archive,
+                fallbackColor = ChessColor.WHITE,
+                startOffset = 0
+            )
+        ) as UploadGameUseCase.BatchResult.Success
+
+        assertEquals(50, firstPage.importedGames.size)
+        assertEquals(56, firstPage.totalInArchive)
+        assertEquals(6, firstPage.remainingAfterWindow)
+        assertEquals(0, firstPage.failedCount)
+
+        val secondPage = useCase.executeBatch(
+            UploadGameUseCase.BatchInput(
+                userId = user.id!!,
+                rawPgnArchive = archive,
+                fallbackColor = ChessColor.WHITE,
+                startOffset = 50
+            )
+        ) as UploadGameUseCase.BatchResult.Success
+
+        assertEquals(5, secondPage.importedGames.size)
+        assertEquals(1, secondPage.failedCount)
+        assertEquals(0, secondPage.remainingAfterWindow)
+        assertEquals(50, secondPage.startOffset)
+        assertTrue(secondPage.failedDetails.any { "#53" in it && "ErrorOpponent" in it })
+        assertEquals(55, gameRepo.findByUserId(user.id!!).size)
+    }
+
+    @Test
+    fun classifyDuplicateMatch_detectsAnnotatedRevisionAndUpdatePreservesAnalysis() = runBlocking {
+        val userRepo = FakeUserRepository()
+        val gameRepo = FakeGameRepository()
+        val user = userRepo.save(
+            User(nickname = "Hero", email = "hero@example.com", passwordHash = "h", rating = 1500)
+        )
+        val useCase = UploadGameUseCase(gameRepo, userRepo)
+
+        val plainPgn = """
+            [Site "https://lichess.org/Annot001"]
+            [White "Hero"]
+            [Black "Trainer"]
+            [Result "1-0"]
+
+            1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0
+        """.trimIndent()
+        val clockOnlyPgn = """
+            [Site "https://lichess.org/Annot001"]
+            [White "Hero"]
+            [Black "Trainer"]
+            [Result "1-0"]
+
+            1. e4 { [%clk 0:03:00] } e5 { [%clk 0:02:59] } 2. Nf3 Nc6 3. Bb5 a6 1-0
+        """.trimIndent()
+        val coachPgn = """
+            [Site "https://lichess.org/Annot001"]
+            [White "Hero"]
+            [Black "Trainer"]
+            [Result "1-0"]
+
+            1. e4 { Захват центра } e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) 3... a6 1-0
+        """.trimIndent()
+
+        val saved = gameRepo.save(
+            Game(
+                userId = user.id!!,
+                pgnData = plainPgn,
+                playerColor = ChessColor.WHITE,
+                playedAt = 555_000L,
+                analysisStatus = AnalysisStatus.COMPLETED,
+                analyzedAt = 777_000L,
+                accuracy = 91.5,
+                totalMistakes = 1
+            )
+        )
+
+        val parsedClockOnly = (PgnParser.parseAndValidate(clockOnlyPgn) as PgnParser.ParseResult.Success).game
+        assertEquals(
+            PgnParser.DuplicateMatchKind.EXACT_OR_SAME_GAME,
+            PgnParser.classifyDuplicateMatch(saved.pgnData, parsedClockOnly).kind
+        )
+
+        val parsedCoach = (PgnParser.parseAndValidate(coachPgn) as PgnParser.ParseResult.Success).game
+        assertEquals(
+            PgnParser.DuplicateMatchKind.ANNOTATED_REVISION,
+            PgnParser.classifyDuplicateMatch(saved.pgnData, parsedCoach).kind
+        )
+
+        val updatedRes = useCase.updateGamePgnNotes(saved.id!!, coachPgn)
+        assertTrue(updatedRes is UploadGameUseCase.Result.Success)
+        val after = gameRepo.findById(saved.id!!)!!
+        assertEquals(1, gameRepo.findByUserId(user.id!!).size)
+        assertEquals(AnalysisStatus.COMPLETED, after.analysisStatus)
+        assertEquals(777_000L, after.analyzedAt)
+        assertEquals(91.5, after.accuracy!!, 0.01)
+        assertTrue(after.pgnData.contains("Захват центра"))
+    }
+
+    @Test
+    fun classifyDuplicateMatch_andBatchUpload_keepDifferentContextMiniatures() = runBlocking {
+        val userRepo = FakeUserRepository()
+        val gameRepo = FakeGameRepository()
+        val user = userRepo.save(
+            User(nickname = "Hero", email = "hero@example.com", passwordHash = "h", rating = 1500)
+        )
+        val useCase = UploadGameUseCase(gameRepo, userRepo)
+
+        val moves = "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Bd2 Bxd2+ 8. Nbxd2 d5 1-0"
+        val game1 = """
+            [White "Hero"]
+            [Black "AlphaOpponent"]
+            [Date "2026.10.01"]
+            [Result "1-0"]
+
+            $moves
+        """.trimIndent()
+        val game2 = """
+            [White "Hero"]
+            [Black "BetaOpponent"]
+            [Date "2026.10.12"]
+            [Result "1-0"]
+
+            $moves
+        """.trimIndent()
+
+        val parsed2 = (PgnParser.parseAndValidate(game2) as PgnParser.ParseResult.Success).game
+        val match = PgnParser.classifyDuplicateMatch(game1, parsed2)
+        assertEquals(PgnParser.DuplicateMatchKind.DIFFERENT_CONTEXT, match.kind)
+
+        val batch = useCase.executeBatch(
+            UploadGameUseCase.BatchInput(
+                userId = user.id!!,
+                rawPgnArchive = "$game1\n\n$game2",
+                fallbackColor = ChessColor.WHITE,
+                skipDuplicates = true
+            )
+        ) as UploadGameUseCase.BatchResult.Success
+
+        assertEquals(2, batch.importedGames.size)
+        assertEquals(0, batch.skippedDuplicates)
+    }
+
+    @Test
+    fun extractGameCardInfo_retainsOriginalOpeningNameInSearchBlobWhenLocalized() {
+        val pgn = """
+            [White "RecentRival"]
+            [Black "Tester"]
+            [Opening "French Defense"]
+            [Result "0-1"]
+
+            1. e4 e6 0-1
+        """.trimIndent()
+        val card = PgnParser.extractGameCardInfo(
+            Game(id = 101L, userId = 1L, playedAt = 1L, playerColor = ChessColor.BLACK, pgnData = pgn)
+        )
+        assertTrue(card.openingName?.contains("Француз") == true)
+        assertTrue("french" in card.searchBlob)
+    }
 }
