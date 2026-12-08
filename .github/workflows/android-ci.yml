@@ -555,10 +555,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Build app and instrumentation APKs
         run: |
-          set -euo pipefail
+          set -o pipefail
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
-            --no-daemon --stacktrace \
-            -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8"
+            --no-daemon --stacktrace --warning-mode=all \
+            -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/gradle-16kb-build.log || {
+              status=$?
+              python3 - /tmp/gradle-16kb-build.log <<'PY'
+          import sys
+          lines = [line.strip() for line in open(sys.argv[1], encoding="utf-8", errors="replace") if line.strip()]
+          excerpt = lines[-50:]
+          for start in range(0, len(excerpt), 12):
+              message = " | ".join(excerpt[start:start + 12])
+              print(f"::error title=16KBBuild::{message[:1200]}")
+          PY
+              exit "$status"
+          }
       - name: Verify 16 KB ELF and APK ZIP alignment before runtime
         run: |
           set -euo pipefail
@@ -602,4 +613,5 @@ jobs:
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/
+            /tmp/gradle-16kb-build.log
           retention-days: 14
