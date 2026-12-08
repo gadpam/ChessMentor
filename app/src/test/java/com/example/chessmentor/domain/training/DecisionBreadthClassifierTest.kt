@@ -58,16 +58,19 @@ class DecisionBreadthClassifierTest {
         assertFalse(clearLeader.coversAllLegalMoves)
     }
 
-    @Test fun completeLegalMoveSetCanIdentifyExactlyOneLegalMove() {
+    @Test fun singletonLegalMoveIsAnExactFactIndependentOfEngineResponse() {
         val result = classify(
-            candidates = listOf(line("e2e4", 15)),
+            candidates = null,
             legal = listOf("e2e4"),
-            requestedCount = 3
+            requestedCount = 0,
+            minimumDepth = 0
         )
 
         assertEquals(DecisionBreadth.SINGLE_LEGAL_MOVE, result.breadth)
-        assertTrue(result.coversAllLegalMoves)
-        assertEquals(listOf("e2e4"), result.candidateMovesUci)
+        assertFalse(result.coversAllLegalMoves)
+        assertTrue(result.candidateMovesUci.isEmpty())
+        assertNull(result.topGapCp)
+        assertNull(result.issue)
     }
 
     @Test fun insufficientDepthAndInvalidMinimumDepthFailClosed() {

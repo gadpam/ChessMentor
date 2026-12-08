@@ -11,7 +11,7 @@ enum class DecisionBreadth {
     /** The response is missing, incomplete, inconsistent, bounded, or otherwise not comparable. */
     INSUFFICIENT_DATA,
 
-    /** The board has exactly one legal move; this is a legality fact, not an engine inference. */
+    /** The supplied complete legal-move set has one move; this is not an engine inference. */
     SINGLE_LEGAL_MOVE,
 
     /** The top two returned candidates are within the provisional centipawn proximity threshold. */
@@ -47,15 +47,17 @@ data class DecisionBreadthAssessment(
     val candidateMovesUci: List<String> = emptyList(),
     /** Difference between the top two scores; null when fewer than two candidates are comparable. */
     val topGapCp: Int? = null,
-    /** True only when the caller requested enough lines to cover every legal root move. */
+    /** True only when the returned engine candidates cover every legal root move. */
     val coversAllLegalMoves: Boolean = false,
     /** Present only when no comparison is safe to make. */
     val issue: DecisionBreadthIssue? = null
 )
 
 /**
- * Classifies only the returned engine shortlist. It deliberately does not infer `ONLY_MOVE`,
- * plan equivalence, or puzzle acceptance from MultiPV count or centipawn proximity.
+ * Classifies only the returned engine shortlist, except that a validated singleton legal-move
+ * set is reported as an exact legality fact without requiring engine data. It deliberately does
+ * not infer `ONLY_MOVE`, plan equivalence, or puzzle acceptance from MultiPV count or centipawn
+ * proximity.
  *
  * Provisional score thresholds are design heuristics, not calibrated training criteria. Before
  * this result affects UI, ratings, retries, or analytics, the thresholds need a labeled benchmark
@@ -67,6 +69,13 @@ object DecisionBreadthClassifier {
     const val MAX_REQUESTED_CANDIDATES = 5
     private const val MATE_SCORE_THRESHOLD = 90_000
 
+    /**
+     * @param legalMovesUci the complete legal root-move set from a rules-valid position. This
+     *   caller-supplied completeness is the only basis for the exact `SINGLE_LEGAL_MOVE` result.
+     * @param candidates engine lines returned for the same root position.
+     * @param requestedCount MultiPV count actually requested from the engine.
+     * @param minimumDepth minimum completed depth required before comparing candidate scores.
+     */
     fun classify(
         legalMovesUci: Collection<String>,
         candidates: List<AnalysisLine>?,
@@ -78,6 +87,9 @@ object DecisionBreadthClassifier {
         val legalMoves = legalMovesUci.map(::normalizeUci)
         if (legalMoves.toSet().size != legalMoves.size) {
             return insufficient(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET)
+        }
+        if (legalMoves.size == 1) {
+            return DecisionBreadthAssessment(breadth = DecisionBreadth.SINGLE_LEGAL_MOVE)
         }
         if (requestedCount !in 1..MAX_REQUESTED_CANDIDATES) {
             return insufficient(DecisionBreadthIssue.INVALID_REQUESTED_COUNT)
@@ -117,13 +129,6 @@ object DecisionBreadthClassifier {
         val sortedMoves = ranked.map { (_, move) -> move }
         val complete = expectedCount == legalMoves.size
 
-        if (legalMoves.size == 1) {
-            return DecisionBreadthAssessment(
-                breadth = DecisionBreadth.SINGLE_LEGAL_MOVE,
-                candidateMovesUci = sortedMoves,
-                coversAllLegalMoves = true
-            )
-        }
         if (ranked.size < 2) return insufficient(DecisionBreadthIssue.TOO_FEW_CANDIDATES)
 
         val gap = ranked[0].first.score - ranked[1].first.score
