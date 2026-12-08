@@ -40,8 +40,14 @@ if [[ "${REQUIRE_VERIFIED_NNUE:-false}" == "true" ]]; then
   echo "Pre-staging verified ${net_name} into ${debug_apk} app sandbox..."
   adb install -r -t "${debug_apk}"
   adb push "${cached_net}" "/data/local/tmp/${net_name}"
-  adb shell run-as com.example.chessmentor sh -c \
-    "mkdir -p files/nnue && cp /data/local/tmp/${net_name} files/nnue/${net_name}"
+  if ! stage_output=$(adb shell run-as com.example.chessmentor sh -c \
+    "mkdir -p files/nnue && cp /data/local/tmp/${net_name} files/nnue/${net_name}" 2>&1); then
+    echo "::error title=NNUEPrestage::Failed to copy verified NNUE into the app sandbox: ${stage_output//$'\n'/' ' }"
+    adb shell run-as com.example.chessmentor id || true
+    adb shell ls -l "/data/local/tmp/${net_name}" || true
+    exit 1
+  fi
+  echo "Verified NNUE staged into the app sandbox."
   adb shell rm -f "/data/local/tmp/${net_name}" || true
 elif [[ -n "${debug_apk}" && -f "${cached_net}" ]]; then
   echo "Pre-staging ${net_name} into ${debug_apk} app sandbox..."
