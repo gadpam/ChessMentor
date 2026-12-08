@@ -572,7 +572,15 @@ jobs:
             exit 1
           fi
           for apk in "${APK_FILES[@]}"; do
-            "$ZIPALIGN" -c -P 16 4 "$apk"
+            echo "Checking 16 KB native-library ZIP alignment: $apk"
+            if "$ZIPALIGN" -c -P 16 4 "$apk"; then
+              continue
+            else
+              status=$?
+              echo "::error file=$apk,title=16KBAPK::APK ZIP alignment check failed; verbose verification follows."
+              "$ZIPALIGN" -v -c -P 16 4 "$apk" || true
+              exit "$status"
+            fi
           done
       - name: Enable KVM for the emulator
         run: |
