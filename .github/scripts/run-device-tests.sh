@@ -1,7 +1,23 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 mkdir -p app/build/outputs/androidTest-results
+
+smoke_diagnostics() {
+  local status=$?
+  local failed_command=${BASH_COMMAND}
+  trap - EXIT
+  if ((status != 0)); then
+    echo "::error title=DeviceSmoke::Runtime smoke exited with status ${status}; last command: ${failed_command}"
+    adb devices -l || true
+    adb shell getconf PAGE_SIZE || true
+    adb logcat -d -t 1000 > app/build/outputs/androidTest-results/emulator-logcat.txt || true
+  fi
+  exit "${status}"
+}
+trap smoke_diagnostics EXIT
+
+echo "Starting Android device tests; REQUIRE_16KB_PAGE_SIZE=${REQUIRE_16KB_PAGE_SIZE:-false}; REQUIRE_VERIFIED_NNUE=${REQUIRE_VERIFIED_NNUE:-false}"
 
 if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
   page_size=$(adb shell getconf PAGE_SIZE | tr -d '\r')
