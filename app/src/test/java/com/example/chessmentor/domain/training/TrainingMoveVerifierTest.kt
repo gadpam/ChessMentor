@@ -33,6 +33,37 @@ class TrainingMoveVerifierTest {
         }
     }
 
+    @Test fun boundedEngineScoresAreUnavailableAtRootAndAfterTheAttempt() = runBlocking {
+        val boundedRoot = engine {
+            AnalysisLine("e2e4", 0, null, listOf("e2e4"), bound = "lowerbound")
+        }
+        assertEquals(
+            "Even an exact best-move match must not turn a bound into a verified verdict",
+            TrainingMoveQuality.UNAVAILABLE,
+            verifyTrainingMove(boundedRoot, fen, Move(Square.E2, Square.E4), false)
+        )
+
+        val boundedAttempt = engine { qFen ->
+            if (qFen == fen) line("e2e4", 100)
+            else AnalysisLine("d7d5", -80, null, listOf("d7d5"), bound = "upperbound")
+        }
+        assertEquals(
+            "A bound after the user's move is not an exact score for classifying the move",
+            TrainingMoveQuality.UNAVAILABLE,
+            verifyTrainingMove(boundedAttempt, fen, move, false)
+        )
+
+        val unknownBound = engine { qFen ->
+            if (qFen == fen) line("e2e4", 100)
+            else AnalysisLine("d7d5", -80, null, listOf("d7d5"), bound = "future-bound-kind")
+        }
+        assertEquals(
+            "Unknown bound markers must fail closed too",
+            TrainingMoveQuality.UNAVAILABLE,
+            verifyTrainingMove(unknownBound, fen, move, false)
+        )
+    }
+
     @Test fun compareVerifiedOpponentScoreFromPlayersPerspective() = runBlocking {
         for ((opponentScore, expected) in listOf(-80 to TrainingMoveQuality.EXCELLENT, 80 to TrainingMoveQuality.MISTAKE)) {
             val requestedDepths = mutableListOf<Int>()
