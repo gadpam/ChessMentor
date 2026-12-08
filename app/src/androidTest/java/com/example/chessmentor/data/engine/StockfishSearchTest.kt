@@ -38,6 +38,56 @@ class StockfishSearchTest {
         }
     }
 
+    @Test fun multiPvReturnsDistinctLegalCandidatesWithWdlAndRestoresSinglePv() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue("Stockfish init: ${engine.status.value}", engine.init())
+            val board = Board()
+            val lines = requireNotNull(engine.getMultiPvLines(board.fen, depthLimit = 4, count = 3))
+
+            assertEquals("Stockfish should return the requested candidate count", 3, lines.size)
+            assertEquals("Candidates should be unique", 3, lines.map { it.bestMove }.toSet().size)
+            assertEquals(
+                "All candidates must come from one completed search depth",
+                1,
+                lines.map { it.depth }.distinct().size
+            )
+            val legalMoves = board.legalMoves().map { it.toString() }.toSet()
+            lines.forEach { line ->
+                assertTrue("Candidate must be legal: ${line.bestMove}", line.bestMove in legalMoves)
+                assertTrue("Candidate depth should be reported", line.depth >= 4)
+                val wdl = requireNotNull(line.wdl) { "Stockfish WDL should be present for MultiPV" }
+                assertTrue("W/D/L must sum to 1000 permille", wdl.isValid())
+            }
+
+            // MultiPV and UCI_ShowWDL are request-scoped; ordinary analysis must remain usable.
+            val single = requireNotNull(engine.getBestMoveWithLine(board.fen, depthLimit = 3))
+            assertTrue("Single-PV follow-up should return a legal move", single.bestMove in legalMoves)
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test fun multiPvReturnsNoCandidatesForTerminalOrInvalidPositions() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue("Stockfish init: ${engine.status.value}", engine.init())
+
+            val checkmateFen = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"
+            val stalemateFen = "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1"
+            assertNull("Checkmate has no candidate moves", engine.getMultiPvLines(checkmateFen, 4, 3))
+            assertNull("Stalemate has no candidate moves", engine.getMultiPvLines(stalemateFen, 4, 3))
+            assertNull("Invalid FEN must not produce candidate moves", engine.getMultiPvLines("not a FEN", 4, 3))
+
+            // Invalid/terminal input must not leave request-scoped UCI options behind.
+            val board = Board()
+            val single = requireNotNull(engine.getBestMoveWithLine(board.fen, depthLimit = 3))
+            assertTrue("Ordinary search remains usable", single.bestMove in board.legalMoves().map { it.toString() })
+        } finally {
+            engine.destroy()
+        }
+    }
+
     @Test fun stopDuringSearchDoesNotReturnTruncatedResult() = runBlocking {
         val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
         try {
@@ -58,6 +108,28 @@ class StockfishSearchTest {
 
             val followUp = engine.getBestMoveWithLine(fen, 3)
             assertNotNull("Subsequent search after stop() must succeed", followUp)
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test fun stopDuringMultiPvDoesNotReturnPartialCandidateSet() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue("Stockfish init: ${engine.status.value}", engine.init())
+            val fen = Board().fen
+            val deepSearch = async(Dispatchers.IO) {
+                engine.getMultiPvLines(fen, depthLimit = 30, count = 5)
+            }
+            delay(250)
+            engine.stop()
+            withTimeout(10_000L) {
+                while (deepSearch.isActive) delay(20)
+            }
+            assertNull("Stopped MultiPV must not return a partial candidate set", deepSearch.await())
+
+            val followUp = engine.getBestMoveWithLine(fen, depthLimit = 3)
+            assertNotNull("Single-PV search after stopping MultiPV should succeed", followUp)
         } finally {
             engine.destroy()
         }

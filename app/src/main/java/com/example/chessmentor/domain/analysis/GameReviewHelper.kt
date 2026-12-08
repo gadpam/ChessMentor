@@ -50,6 +50,12 @@ object GameReviewHelper {
     const val EQUIVALENT_BEST_TOLERANCE_CP = 25
 
     /**
+     * Предварительный нижний порог практического выигрыша против найденного мата.
+     * Это инженерная гипотеза из диапазона концепции (700–900 cp), не эмпирически откалиброванное значение.
+     */
+    const val PRACTICAL_WIN_ALTERNATIVE_MIN_CP = 700
+
+    /**
      * Проверяет, не уступает ли ход игрока ([moverScoreAttempt]) ожидаемому лучшему ходу ([moverScoreBest]),
      * корректно разделяя матовые и сантипешечные оценки (с точки зрения стороны, сделавшей ход).
      */
@@ -70,6 +76,16 @@ object GameReviewHelper {
         if (bestIsLoseMate) return true
 
         return (moverScoreBest - moverScoreAttempt) <= EQUIVALENT_BEST_TOLERANCE_CP
+    }
+
+    /**
+     * A non-mating alternative may still be a practical win when the engine's best line is mate.
+     * Keep this separate from strict score equivalence so callers can explain the distinction.
+     */
+    fun isPracticalWinAlternative(moverScoreBest: Int, moverScoreAttempt: Int): Boolean {
+        val bestIsWinMate = ChessEngine.isMateScore(moverScoreBest) && moverScoreBest > 0
+        val attemptIsWinMate = ChessEngine.isMateScore(moverScoreAttempt) && moverScoreAttempt > 0
+        return bestIsWinMate && !attemptIsWinMate && moverScoreAttempt >= PRACTICAL_WIN_ALTERNATIVE_MIN_CP
     }
 
     private val BETTER_MARKER_REGEX = Regex("""(?:^|\s)Сильнее:\s*""")

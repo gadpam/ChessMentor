@@ -657,7 +657,7 @@ class BoardViewModel : ViewModel() {
         return eval.verdict
     }
 
-    private enum class EngineEquivVerdict { EQUIVALENT, NOT_EQUIVALENT, UNAVAILABLE }
+    private enum class EngineEquivVerdict { EQUIVALENT, PRACTICAL_WIN, NOT_EQUIVALENT, UNAVAILABLE }
 
     private fun checkEquivalentRetryMoveWithEngine(
         state: RetryMistakeUiState,
@@ -706,10 +706,12 @@ class BoardViewModel : ViewModel() {
                         ?: return@withContext EngineEquivVerdict.UNAVAILABLE
                     val moverScoreAttempt = -oppAfterAttempt.score
                     val moverScoreBest = -oppAfterBest.score
-                    if (GameReviewHelper.areEngineScoresEquivalent(moverScoreBest, moverScoreAttempt)) {
-                        EngineEquivVerdict.EQUIVALENT
-                    } else {
-                        EngineEquivVerdict.NOT_EQUIVALENT
+                    when {
+                        GameReviewHelper.areEngineScoresEquivalent(moverScoreBest, moverScoreAttempt) ->
+                            EngineEquivVerdict.EQUIVALENT
+                        GameReviewHelper.isPracticalWinAlternative(moverScoreBest, moverScoreAttempt) ->
+                            EngineEquivVerdict.PRACTICAL_WIN
+                        else -> EngineEquivVerdict.NOT_EQUIVALENT
                     }
                 }
 
@@ -727,6 +729,19 @@ class BoardViewModel : ViewModel() {
                             hintArrowUci = null,
                             attemptsCount = nextAttempts,
                             feedback = "Засчитано! ${eval.attemptedSan} не уступает ходу движка (${eval.expectedBestSan})."
+                        )
+                    }
+
+                    EngineEquivVerdict.PRACTICAL_WIN -> {
+                        board.value = boardAttempt
+                        lastMove.value = attemptMove.from to attemptMove.to
+                        highlightedSquares.value = emptySet()
+                        retryState.value = current.copy(
+                            isSolved = true,
+                            isCheckingEngine = false,
+                            hintArrowUci = null,
+                            attemptsCount = nextAttempts,
+                            feedback = "Засчитано как практический выигрыш: ход сохраняет решающий перевес, хотя движок нашёл форсированный мат."
                         )
                     }
 

@@ -44,17 +44,40 @@ env:
   CMAKE_VERSION: "3.22.1"
   SIGNING_BUILD_TOOLS_VERSION: "35.0.0"
   NNUE_NET_NAME: "nn-1a298aa575a0.nnue"
-  NNUE_SHA256_PREFIX: "1a298aa575a0"
+  # Full SHA-256 from the upstream Stockfish networks Git LFS object.
+  NNUE_SHA256: "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2"
 
 jobs:
+  page-size-16kb-scope:
+    name: Decide 16 KB runtime coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect native, toolchain, release or manual trigger
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 .github/scripts/should_run_16kb_smoke.py
+
   test-and-lint:
     name: Unit Tests, Room Schema & Android Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Validate Gradle Wrapper JAR
+        uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Run Python preflight & CI script tests
         run: |
@@ -69,7 +92,10 @@ jobs:
 
       - name: Ensure Android SDK, NDK & CMake components
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          # Keep the SDK Manager's status (the `yes` producer may exit via SIGPIPE).
+          set +o pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
@@ -80,9 +106,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: app/.cxx
-          key: ndk-lint-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts') }}
-          restore-keys: |
-            ndk-lint-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-
+          key: ndk-lint-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
@@ -136,14 +160,7 @@ jobs:
           PY
             exit $STATUS
           }
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
-          tests = sum(int(ET.parse(f).getroot().attrib.get("tests", 0)) for f in files)
-          failures = sum(int(ET.parse(f).getroot().attrib.get("failures", 0)) for f in files)
-          errors = sum(int(ET.parse(f).getroot().attrib.get("errors", 0)) for f in files)
-          print(f"::notice title=UnitTests::Passed {tests} tests across {len(files)} classes (failures={failures}, errors={errors})")
-          PY
+          python3 .github/scripts/verify_test_results.py app/build/test-results/testDebugUnitTest
 
       - name: Verify exported Room v5 schema
         run: |
@@ -159,10 +176,12 @@ jobs:
           assert tables == expected, f"Unexpected Room tables: {tables}"
           print(f"::notice title=RoomSchema::Verified v{db['version']} ({len(tables)} tables, identityHash={db['identityHash']})")
           PY
-          git diff --exit-code -- app/schemas/ || {
-            echo "::error file=$SCHEMA_FILE,title=RoomSchemaDrift::Room schema changed without updating committed app/schemas/ (and migration if needed)."
+          SCHEMA_STATUS=$(git status --porcelain --untracked-files=all -- app/schemas/)
+          if [[ -n "$SCHEMA_STATUS" ]]; then
+            echo "::error file=$SCHEMA_FILE,title=RoomSchemaDrift::Generated Room schema files differ from the committed schema set. Update/commit the schema and migration as needed."
+            printf '%s\n' "$SCHEMA_STATUS"
             exit 1
-          }
+          fi
 
       - name: Run Android Lint
         run: |
@@ -232,7 +251,7 @@ jobs:
 
   build-apks:
     name: Build Debug & R8 Release APKs (Stockfish NDK)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
 
     steps:
@@ -247,7 +266,10 @@ jobs:
 
       - name: Ensure Android SDK, NDK & CMake components
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          # Keep the SDK Manager's status (the `yes` producer may exit via SIGPIPE).
+          set +o pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
@@ -258,9 +280,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: app/.cxx
-          key: ndk-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts') }}
-          restore-keys: |
-            ndk-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-
+          key: ndk-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
@@ -306,27 +326,27 @@ jobs:
 
       - name: Verify 16 KB ELF page alignment on libstockfish-lib.so (Android 15+)
         run: |
+          set -euo pipefail
           READELF="${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          SO_FILES=$(find app/build/intermediates/merged_native_libs -name "libstockfish-lib.so")
-          test -n "$SO_FILES" || (echo "::error title=ELF16KB::No libstockfish-lib.so found" && exit 1)
-          for so in $SO_FILES; do
-            python3 - "$READELF" "$so" <<'PY'
-          import re, subprocess, sys
-          out = subprocess.check_output([sys.argv[1], "-l", sys.argv[2]], text=True)
-          aligns = [int(m.group(1), 16) for m in re.finditer(r"^\s*LOAD\b.*?(0x[0-9a-fA-F]+)\s*$", out, re.M)]
-          assert aligns, f"No LOAD segments in {sys.argv[2]}"
-          bad = [hex(a) for a in aligns if a < 0x4000]
-          assert not bad, f"{sys.argv[2]} has LOAD alignment < 16KB: {bad}"
-          print(f"Verified 16KB alignment on {sys.argv[2]}: {[hex(a) for a in aligns]}")
-          PY
-          done
-          python3 - <<'PY'
-          import glob, os
-          apks = sorted(glob.glob("app/build/outputs/apk/*/*.apk"))
-          parts = [f"{os.path.basename(p)}={os.path.getsize(p)/1_048_576:.2f} MB" for p in apks]
-          mapping_ok = os.path.isfile("app/build/outputs/mapping/release/mapping.txt")
-          sym_ok = os.path.isfile("app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip")
-          print(f"::notice title=APKsAnd16KB::{', '.join(parts)} | R8 mapping={mapping_ok} | nativeSymbols={sym_ok} | 16KB ELF verified (arm64-v8a, x86_64)")
+          mapfile -t SO_FILES < <(find app/build/intermediates/merged_native_libs -type f -name "libstockfish-lib.so" | sort)
+          if ((${#SO_FILES[@]} == 0)); then
+            echo "::error title=ELF16KB::No libstockfish-lib.so found"
+            exit 1
+          fi
+          python3 .github/scripts/verify_native_elf.py "$READELF" "${SO_FILES[@]}"
+          mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name "*.apk" | sort)
+          if ((${#APK_FILES[@]} == 0)); then
+            echo "::error title=APKBuild::No APK files found"
+            exit 1
+          fi
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          NATIVE_SYMBOLS="app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip"
+          test -s "$MAPPING_FILE" || { echo "::error title=ReleaseArtifacts::Missing R8 mapping: $MAPPING_FILE"; exit 1; }
+          test -s "$NATIVE_SYMBOLS" || { echo "::error title=ReleaseArtifacts::Missing native debug symbols: $NATIVE_SYMBOLS"; exit 1; }
+          python3 - "${APK_FILES[@]}" <<'PY'
+          import os, sys
+          parts = [f"{os.path.basename(p)}={os.path.getsize(p)/1_048_576:.2f} MB" for p in sys.argv[1:]]
+          print(f"::notice title=APKsAndELF::{', '.join(parts)} | R8 mapping and native symbols present | ELF LOAD alignment verified")
           PY
 
       - name: Upload Debug APK, Release APK & R8 mapping
@@ -354,7 +374,7 @@ jobs:
   signing-smoke:
     name: Verify release signing with a disposable key
     needs: build-apks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -362,12 +382,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: chessmentor-apks
           path: artifacts
       - name: Prepare Android signing tools
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;${SIGNING_BUILD_TOOLS_VERSION}"'
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;${SIGNING_BUILD_TOOLS_VERSION}"
       - name: Sign and verify a temporary copy (no release secrets)
         env:
           VERSION_NAME: ${{ inputs.version_name || '1.0' }}
@@ -388,7 +417,7 @@ jobs:
   room-device-test:
     name: Instrumentation & Room Device Tests
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -398,7 +427,10 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
       - name: Ensure Android SDK, NDK & CMake components
         run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          # Keep the SDK Manager's status (the `yes` producer may exit via SIGPIPE).
+          set +o pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
@@ -408,38 +440,16 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: app/.cxx
-          key: ndk-device-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts') }}
-          restore-keys: |
-            ndk-device-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-
+          key: ndk-device-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
       - name: Cache NNUE model for offline emulator tests
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: /tmp/nnue-cache
-          key: nnue-${{ env.NNUE_NET_NAME }}-${{ env.NNUE_SHA256_PREFIX }}
+          key: nnue-${{ env.NNUE_NET_NAME }}-${{ env.NNUE_SHA256 }}
       - name: Pre-fetch & verify NNUE model on runner
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/nnue-cache
-          target="/tmp/nnue-cache/${NNUE_NET_NAME}"
-          if [[ ! -s "$target" ]]; then
-            for url in \
-              "https://tests.stockfishchess.org/api/nn/${NNUE_NET_NAME}" \
-              "https://github.com/official-stockfish/networks/raw/master/${NNUE_NET_NAME}"; do
-              if curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$target.part"; then
-                actual_prefix=$(sha256sum "$target.part" | cut -c1-12)
-                if [[ "$actual_prefix" == "${NNUE_SHA256_PREFIX}" ]]; then
-                  mv "$target.part" "$target"
-                  break
-                fi
-                rm -f "$target.part"
-              fi
-            done
-          fi
-          if [[ -s "$target" ]]; then
-            echo "Cached NNUE verified: $target ($(stat -c%s "$target") bytes)"
-          else
-            echo "::warning::Could not pre-cache NNUE on runner; emulator test will fall back to in-app download."
-          fi
+        env:
+          NNUE_REQUIRED: "false"
+        run: bash .github/scripts/fetch-nnue.sh
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Build application and tests before booting the emulator
         env:
@@ -497,6 +507,89 @@ jobs:
         if: always()
         with:
           name: android-device-test-results
+          if-no-files-found: ignore
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/
+          retention-days: 14
+
+  page-size-16kb-smoke:
+    name: Android 16 KB page-size runtime smoke
+    needs: page-size-16kb-scope
+    if: needs.page-size-16kb-scope.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Install Android SDK, NDK and CMake
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;${SIGNING_BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
+      - name: Cache exact-key Stockfish CMake outputs
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: app/.cxx
+          key: ndk-16kb-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ env.CMAKE_VERSION }}-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Cache verified NNUE model
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /tmp/nnue-cache
+          key: nnue-${{ env.NNUE_NET_NAME }}-${{ env.NNUE_SHA256 }}
+      - name: Require a verified NNUE model for deterministic engine tests
+        env:
+          NNUE_REQUIRED: "true"
+        run: bash .github/scripts/fetch-nnue.sh
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Build app and instrumentation APKs
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+            --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8"
+      - name: Verify 16 KB ELF and APK ZIP alignment before runtime
+        run: |
+          set -euo pipefail
+          READELF="${ANDROID_HOME}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          mapfile -t SO_FILES < <(find app/build/intermediates/merged_native_libs -type f -name "libstockfish-lib.so" | sort)
+          python3 .github/scripts/verify_native_elf.py "$READELF" "${SO_FILES[@]}"
+          ZIPALIGN="${ANDROID_HOME}/build-tools/${SIGNING_BUILD_TOOLS_VERSION}/zipalign"
+          mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name "*.apk" | sort)
+          if ((${#APK_FILES[@]} == 0)); then
+            echo "::error title=16KBAPK::No APK files were built"
+            exit 1
+          fi
+          for apk in "${APK_FILES[@]}"; do
+            "$ZIPALIGN" -c -P 16 4 "$apk"
+          done
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis_ps16k
+          arch: x86_64
+          disable-animations: true
+          script: REQUIRE_16KB_PAGE_SIZE=true REQUIRE_VERIFIED_NNUE=true bash .github/scripts/run-device-tests.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: android-16kb-runtime-test-results
           if-no-files-found: ignore
           path: |
             app/build/reports/androidTests/connected/

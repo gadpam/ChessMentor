@@ -3,11 +3,31 @@ set -euo pipefail
 
 mkdir -p app/build/outputs/androidTest-results
 
+if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
+  page_size=$(adb shell getconf PAGE_SIZE | tr -d '\r')
+  if [[ "$page_size" != "16384" ]]; then
+    echo "::error title=16KBRuntime::Expected a 16 KB page-size device, got '${page_size:-empty}'."
+    exit 1
+  fi
+  echo "Verified Android runtime page size: ${page_size} bytes"
+fi
+
 net_name="${NNUE_NET_NAME:-nn-1a298aa575a0.nnue}"
 cached_net="/tmp/nnue-cache/${net_name}"
 debug_apk=$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" | head -n 1 || true)
 
-if [[ -n "${debug_apk}" && -f "${cached_net}" ]]; then
+if [[ "${REQUIRE_VERIFIED_NNUE:-false}" == "true" ]]; then
+  if [[ -z "${debug_apk}" || ! -f "${debug_apk}" || ! -s "${cached_net}" ]]; then
+    echo "::error title=NNUEPrestage::A built debug APK and a verified cached NNUE are required for this run."
+    exit 1
+  fi
+  echo "Pre-staging verified ${net_name} into ${debug_apk} app sandbox..."
+  adb install -r -t "${debug_apk}"
+  adb push "${cached_net}" "/data/local/tmp/${net_name}"
+  adb shell run-as com.example.chessmentor sh -c \
+    "mkdir -p files/nnue && cp /data/local/tmp/${net_name} files/nnue/${net_name}"
+  adb shell rm -f "/data/local/tmp/${net_name}" || true
+elif [[ -n "${debug_apk}" && -f "${cached_net}" ]]; then
   echo "Pre-staging ${net_name} into ${debug_apk} app sandbox..."
   if adb install -r -t "${debug_apk}"; then
     if adb push "${cached_net}" "/data/local/tmp/${net_name}"; then
@@ -36,3 +56,5 @@ if tail:
 PY
   exit "${status}"
 fi
+
+python3 .github/scripts/verify_test_results.py app/build/outputs/androidTest-results/connected

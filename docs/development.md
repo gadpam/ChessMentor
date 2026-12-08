@@ -49,7 +49,7 @@
 
 ### Kotlin-слой движка и NNUE ([data/engine](../app/src/main/java/com/example/chessmentor/data/engine), [domain/engine/EngineStatus.kt](../app/src/main/java/com/example/chessmentor/domain/engine/EngineStatus.kt))
 
-- **Контракт [ChessEngine.kt](../app/src/main/java/com/example/chessmentor/data/engine/ChessEngine.kt):** реактивный `status: StateFlow<EngineStatus>`, `init()`, `ensureReadyOnStartup()`, `getBestMoveWithLine(fen, depthLimit)`, `evaluate(fen, depthLimit)`, `getBestMove(fen, depthLimit)`, `setOption(name, value)`, `cancelInit()`, `stop()`, `destroy()`. Матовые оценки кодируются как `±(100_000 - matePlies)` (`isMateScore` проверяет `abs(score) >= 90_000`).
+- **Контракт [ChessEngine.kt](../app/src/main/java/com/example/chessmentor/data/engine/ChessEngine.kt):** реактивный `status: StateFlow<EngineStatus>`, `init()`, `ensureReadyOnStartup()`, `getBestMoveWithLine(fen, depthLimit)`, `getMultiPvLines(fen, depthLimit, count)`, `evaluate(fen, depthLimit)`, `getBestMove(fen, depthLimit)`, `setOption(name, value)`, `cancelInit()`, `stop()`, `destroy()`. MultiPV возвращает кандидатов, глубину, границу оценки и W/D/L в промилле с перспективы ходящей стороны; `MultiPV` и `UCI_ShowWDL` сбрасываются после запроса. Матовые оценки кодируются как `±(100_000 - matePlies)` (`isMateScore` проверяет `abs(score) >= 90_000`).
 - **Жизненный цикл в [StockfishEngine.kt](../app/src/main/java/com/example/chessmentor/data/engine/StockfishEngine.kt):**
   - `lifecycleEpoch: AtomicInteger` предотвращает гонку между параллельным `destroy()` и `init()`/`setOption()`/поиском.
   - Запросы к JNI сериализуются через `mutex`; `runCancellableSearch` при отмене корутины вызывает нативный `nativeStop()`.
@@ -148,7 +148,7 @@
 
 ## Сборка из исходников (не обязательна для тестировщика)
 
-Требуются JDK 17, Gradle Wrapper из репозитория, Android SDK Platform 34 / Build Tools `34.0.0`, NDK `26.1.10909125` и CMake `3.22.1`. Минимальный API `29`, ABI `arm64-v8a` и `x86_64`. При обновлении зависимостей или скриптов сверяться с [app/build.gradle.kts](../app/build.gradle.kts) и [Android CI](../.github/workflows/android-ci.yml). Из корня проекта:
+Требуются JDK 17, Gradle Wrapper из репозитория, Android SDK Platform 34 / Build Tools `34.0.0`, NDK `26.1.10909125` и CMake `3.22.1`. Минимальный API `29`, ABI `arm64-v8a` и `x86_64`. При обновлении зависимостей соблюдать [политику обновления](dependency-update-policy.md), сверяться с [app/build.gradle.kts](../app/build.gradle.kts) и [Android CI](../.github/workflows/android-ci.yml). Из корня проекта:
 
 ```sh
 # Быстрая сборка под одну архитектуру (например, телефон arm64-v8a или эмулятор x86_64)

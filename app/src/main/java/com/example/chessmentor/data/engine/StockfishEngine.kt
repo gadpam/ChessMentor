@@ -238,6 +238,14 @@ class StockfishEngine(
             nativeGetBestMoveWithLine(fen, depthLimit)?.let(::decodeAnalysisLine)
         }
 
+    override suspend fun getMultiPvLines(
+        fen: String,
+        depthLimit: Int,
+        count: Int
+    ): List<AnalysisLine>? = runCancellableSearch {
+        nativeGetMultiPvLines(fen, depthLimit, count.coerceIn(1, 5))?.let(MultiPvLineCodec::decode)
+    }
+
     override suspend fun setOption(name: String, value: String) = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureReadyLocked()
@@ -500,4 +508,5 @@ class StockfishEngine(
     private external fun nativeEvaluate(fen: String, depth: Int): Int
     private external fun nativeGetBestMove(fen: String, depth: Int): String?
     private external fun nativeGetBestMoveWithLine(fen: String, depth: Int): String?
+    private external fun nativeGetMultiPvLines(fen: String, depth: Int, count: Int): String?
 }
