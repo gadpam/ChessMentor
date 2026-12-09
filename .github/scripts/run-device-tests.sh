@@ -12,6 +12,17 @@ smoke_diagnostics() {
     adb devices -l || true
     adb shell getconf PAGE_SIZE || true
     adb logcat -d -t 1000 > app/build/outputs/androidTest-results/emulator-logcat.txt || true
+    if [[ -s app/build/outputs/androidTest-results/emulator-logcat.txt ]]; then
+      python3 - app/build/outputs/androidTest-results/emulator-logcat.txt <<'PY'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
+interesting = [line for line in lines if any(token in line for token in ("FATAL EXCEPTION", "AndroidRuntime", "linker", "libc", "INSTALL_FAILED", "avc: denied"))]
+for i in range(0, min(len(interesting), 40), 8):
+    chunk = " | ".join(interesting[i:i + 8])
+    print(f"::error title=RuntimeDiagnostics::{chunk[:1200]}")
+PY
+    fi
   fi
   exit "${status}"
 }
@@ -38,8 +49,16 @@ if [[ "${REQUIRE_VERIFIED_NNUE:-false}" == "true" ]]; then
     exit 1
   fi
   echo "Pre-staging verified ${net_name} into ${debug_apk} app sandbox..."
-  adb install -r -t "${debug_apk}"
-  adb push "${cached_net}" "/data/local/tmp/${net_name}"
+  if ! install_output=$(adb install -r -t "${debug_apk}" 2>&1); then
+    echo "::error title=NNUEPrestage::adb install failed: ${install_output//$'\n'/' ' }"
+    exit 1
+  fi
+  echo "$install_output"
+  if ! push_output=$(adb push "${cached_net}" "/data/local/tmp/${net_name}" 2>&1); then
+    echo "::error title=NNUEPrestage::adb push failed: ${push_output//$'\n'/' ' }"
+    exit 1
+  fi
+  echo "$push_output"
   if ! stage_output=$(adb shell run-as com.example.chessmentor mkdir -p files/nnue 2>&1); then
     echo "::error title=NNUEPrestage::Failed to create the app NNUE directory: ${stage_output//$'\n'/' ' }"
     adb shell run-as com.example.chessmentor id || true
@@ -92,7 +111,7 @@ for report in reports:
             detail = (problem.text or problem.get('message') or '').strip()
             excerpt = ' | '.join(detail.splitlines()[:12])[:1200]
             message = f"{case.get('classname')}.{case.get('name')}: {excerpt}"
-            escaped = message.replace('%', '%25').replace('\\r', '%0D')
+            escaped = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
             print(f'::error title=AndroidDeviceTest::{escaped}')
 PY
   exit "${status}"
