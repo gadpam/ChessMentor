@@ -277,16 +277,16 @@ class TrainingRetryTest {
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
                 startFen -> {
                     freeAnalysisCalls++
-                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
+                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = depthLimit)
                 }
                 badFen -> {
                     badFenLineCalls++
                     // First call verifies the mistake; returning null on the second routes into fallbackMistakeHandling.
-                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) else null
+                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depthLimit) else null
                 }
                 altFen -> {
                     altContinuationCalls++
-                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
+                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"), depth = depthLimit)
                 }
                 else -> null
             }
