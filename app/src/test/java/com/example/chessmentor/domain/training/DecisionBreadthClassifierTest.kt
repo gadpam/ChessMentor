@@ -10,8 +10,13 @@ import org.junit.Test
 class DecisionBreadthClassifierTest {
     private val legalMoves = listOf("e2e4", "d2d4", "g1f3")
 
-    private fun line(move: String, score: Int, depth: Int = 12, bound: String? = null) =
-        AnalysisLine(move, score, null, listOf(move), depth = depth, bound = bound)
+    private fun line(
+        move: String,
+        score: Int,
+        depth: Int = 12,
+        bound: String? = null,
+        mateIn: Int? = null
+    ) = AnalysisLine(move, score, mateIn, listOf(move), depth = depth, bound = bound)
 
     private fun classify(
         candidates: List<AnalysisLine>?,
@@ -50,11 +55,24 @@ class DecisionBreadthClassifierTest {
             candidates = listOf(line("e2e4", 100), line("d2d4", 1)),
             requestedCount = 2
         )
+        val justOutsideNearEqual = classify(
+            candidates = listOf(line("e2e4", 26), line("d2d4", 0)),
+            requestedCount = 2
+        )
+        val negativeScores = classify(
+            candidates = listOf(line("d2d4", -120), line("e2e4", -20)),
+            requestedCount = 2
+        )
 
         assertEquals(DecisionBreadth.CLEAR_ENGINE_LEADER, clearLeader.breadth)
         assertEquals(100, clearLeader.topGapCp)
         assertEquals(DecisionBreadth.UNRESOLVED_SCORE_GAP, unresolved.breadth)
         assertEquals(99, unresolved.topGapCp)
+        assertEquals(DecisionBreadth.UNRESOLVED_SCORE_GAP, justOutsideNearEqual.breadth)
+        assertEquals(26, justOutsideNearEqual.topGapCp)
+        assertEquals(DecisionBreadth.CLEAR_ENGINE_LEADER, negativeScores.breadth)
+        assertEquals(100, negativeScores.topGapCp)
+        assertEquals(listOf("e2e4", "d2d4"), negativeScores.candidateMovesUci)
         assertFalse(clearLeader.coversAllLegalMoves)
     }
 
@@ -71,6 +89,55 @@ class DecisionBreadthClassifierTest {
         assertTrue(result.candidateMovesUci.isEmpty())
         assertNull(result.topGapCp)
         assertNull(result.issue)
+    }
+
+    @Test fun malformedSingletonMoveCannotBecomeAnExactLegalityFact() {
+        val result = classify(candidates = null, legal = listOf("not-uci"))
+
+        assertEquals(DecisionBreadth.INSUFFICIENT_DATA, result.breadth)
+        assertEquals(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET, result.issue)
+    }
+
+    @Test fun emptyBlankAndDuplicateLegalMoveSetsFailClosed() {
+        val cases = listOf(
+            emptyList<String>(),
+            listOf(" "),
+            listOf("e2e4", " E2E4 ")
+        )
+
+        cases.forEach { legal ->
+            val result = classify(candidates = null, legal = legal)
+            assertEquals(DecisionBreadth.INSUFFICIENT_DATA, result.breadth)
+            assertEquals(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET, result.issue)
+        }
+    }
+
+    @Test fun normalizedLegalUciAndCompleteEngineCoverageAreReported() {
+        val result = classify(
+            candidates = listOf(line("e2e4", 30), line("d2d4", 20)),
+            legal = listOf(" E2E4 ", "D2D4"),
+            requestedCount = 2
+        )
+
+        assertEquals(DecisionBreadth.MULTIPLE_NEAR_EQUAL_ENGINE_CANDIDATES, result.breadth)
+        assertTrue(result.coversAllLegalMoves)
+        assertEquals(listOf("e2e4", "d2d4"), result.candidateMovesUci)
+    }
+
+    @Test fun invalidRequestCountAndOversizedResponseFailClosed() {
+        val invalidCount = classify(
+            candidates = listOf(line("e2e4", 20), line("d2d4", 10)),
+            requestedCount = DecisionBreadthClassifier.MAX_REQUESTED_CANDIDATES + 1
+        )
+        val oversizedResponse = classify(
+            candidates = listOf(line("e2e4", 20), line("d2d4", 10), line("g1f3", 5)),
+            requestedCount = 2
+        )
+
+        assertEquals(DecisionBreadthIssue.INVALID_REQUESTED_COUNT, invalidCount.issue)
+        assertEquals(DecisionBreadthIssue.INCOMPLETE_RESPONSE, oversizedResponse.issue)
+        assertEquals(DecisionBreadth.INSUFFICIENT_DATA, invalidCount.breadth)
+        assertEquals(DecisionBreadth.INSUFFICIENT_DATA, oversizedResponse.breadth)
     }
 
     @Test fun insufficientDepthAndInvalidMinimumDepthFailClosed() {
@@ -94,6 +161,8 @@ class DecisionBreadthClassifierTest {
         val cases = listOf(
             classify(null) to DecisionBreadthIssue.MISSING_CANDIDATES,
             classify(listOf(line("e2e4", 1))) to DecisionBreadthIssue.INCOMPLETE_RESPONSE,
+            classify(listOf(line("e2e4", 1, depth = 0), line("d2d4", 0)), requestedCount = 2)
+                to DecisionBreadthIssue.INVALID_DEPTH,
             classify(listOf(line("e2e4", 1), line("d2d4", 0, depth = 11)), requestedCount = 2)
                 to DecisionBreadthIssue.MIXED_DEPTHS,
             classify(listOf(line("e2e4", 1, bound = "lowerbound"), line("d2d4", 0)), requestedCount = 2)
@@ -102,6 +171,12 @@ class DecisionBreadthClassifierTest {
                 to DecisionBreadthIssue.BOUNDED_SCORE,
             classify(listOf(line("e2e4", 90_000), line("d2d4", 0)), requestedCount = 2)
                 to DecisionBreadthIssue.MATE_SCORE_NOT_CLASSIFIED,
+            classify(listOf(line("e2e4", -90_000), line("d2d4", 0)), requestedCount = 2)
+                to DecisionBreadthIssue.MATE_SCORE_NOT_CLASSIFIED,
+            classify(listOf(line("e2e4", 50, mateIn = 2), line("d2d4", 0)), requestedCount = 2)
+                to DecisionBreadthIssue.MATE_SCORE_NOT_CLASSIFIED,
+            classify(listOf(line("", 1), line("d2d4", 0)), requestedCount = 2)
+                to DecisionBreadthIssue.BLANK_CANDIDATE_MOVE,
             classify(listOf(line("e2e4", 1), line("e2e4", 0)), requestedCount = 2)
                 to DecisionBreadthIssue.DUPLICATE_CANDIDATE_MOVE,
             classify(listOf(line("a1a8", 1), line("d2d4", 0)), requestedCount = 2)

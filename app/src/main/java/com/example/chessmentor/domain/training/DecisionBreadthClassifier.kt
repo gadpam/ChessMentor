@@ -1,6 +1,7 @@
 package com.example.chessmentor.domain.training
 
 import com.example.chessmentor.data.engine.AnalysisLine
+import com.example.chessmentor.data.engine.ChessEngine
 import java.util.Locale
 
 /**
@@ -67,12 +68,13 @@ object DecisionBreadthClassifier {
     const val NEAR_EQUAL_MAX_GAP_CP = 25
     const val CLEAR_ENGINE_LEADER_MIN_GAP_CP = 100
     const val MAX_REQUESTED_CANDIDATES = 5
-    private const val MATE_SCORE_THRESHOLD = 90_000
+    private val UCI_MOVE_REGEX = Regex("^[a-h][1-8][a-h][1-8][qrbn]?$")
 
     /**
      * @param legalMovesUci the complete legal root-move set from a rules-valid position. This
      *   caller-supplied completeness is the only basis for the exact `SINGLE_LEGAL_MOVE` result.
-     * @param candidates engine lines returned for the same root position.
+     * @param candidates engine lines for the same root position, all in the root side-to-move
+     *   score perspective. The classifier cannot detect mixed score perspectives.
      * @param requestedCount MultiPV count actually requested from the engine.
      * @param minimumDepth minimum completed depth required before comparing candidate scores.
      */
@@ -83,8 +85,10 @@ object DecisionBreadthClassifier {
         minimumDepth: Int
     ): DecisionBreadthAssessment {
         if (legalMovesUci.isEmpty()) return insufficient(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET)
-        if (legalMovesUci.any { it.isBlank() }) return insufficient(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET)
         val legalMoves = legalMovesUci.map(::normalizeUci)
+        if (legalMoves.any { !UCI_MOVE_REGEX.matches(it) }) {
+            return insufficient(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET)
+        }
         if (legalMoves.toSet().size != legalMoves.size) {
             return insufficient(DecisionBreadthIssue.INVALID_LEGAL_MOVE_SET)
         }
@@ -119,9 +123,12 @@ object DecisionBreadthClassifier {
         if (candidates.any { !it.bound.isNullOrBlank() }) {
             return insufficient(DecisionBreadthIssue.BOUNDED_SCORE)
         }
-        if (candidates.any { it.score <= -MATE_SCORE_THRESHOLD || it.score >= MATE_SCORE_THRESHOLD }) {
-            return insufficient(DecisionBreadthIssue.MATE_SCORE_NOT_CLASSIFIED)
+        val containsMateScore = candidates.any { line ->
+            line.mateIn != null ||
+                line.score <= -ChessEngine.MATE_THRESHOLD ||
+                line.score >= ChessEngine.MATE_THRESHOLD
         }
+        if (containsMateScore) return insufficient(DecisionBreadthIssue.MATE_SCORE_NOT_CLASSIFIED)
 
         val ranked = candidates
             .zip(normalizedMoves)
