@@ -25,7 +25,9 @@ internal suspend fun verifyTrainingMove(
         if (!engine.init()) return TrainingMoveQuality.UNAVAILABLE
 
         val bestLine = engine.getBestMoveWithLine(fen, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
-            ?.takeIf { it.bestMove.isNotBlank() && it.bound.isNullOrBlank() }
+            ?.takeIf {
+                it.bestMove.isNotBlank() && it.isUnboundedAtDepth(EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
+            }
             ?: return TrainingMoveQuality.UNAVAILABLE
 
         val userUci = ChessMoveUtils.moveToUci(move = userMove)
@@ -37,7 +39,9 @@ internal suspend fun verifyTrainingMove(
             0
         } else {
             engine.getBestMoveWithLine(userBoard.fen, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
-                ?.takeIf { it.bestMove.isNotBlank() && it.bound.isNullOrBlank() }?.score
+                ?.takeIf {
+                    it.bestMove.isNotBlank() && it.isUnboundedAtDepth(EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
+                }?.score
                 ?: return TrainingMoveQuality.UNAVAILABLE
         }
         val playerEvalAfterUser = -opponentEvalAfterUser

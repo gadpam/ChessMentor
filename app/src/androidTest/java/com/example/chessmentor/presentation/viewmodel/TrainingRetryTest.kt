@@ -15,6 +15,7 @@ import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.entity.TacticalPattern
 import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.entity.User
+import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.CuratedExerciseBank
 import com.example.chessmentor.domain.training.ExerciseMetadata
@@ -51,7 +52,7 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
                 assertEquals(puzzle.fen, fen)
-                return if (++searches < 3) null else AnalysisLine("a2a3", 0, null, listOf("a2a3"))
+                return if (++searches < 3) null else AnalysisLine("a2a3", 0, null, listOf("a2a3"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
             }
         }
         val vm = TrainingViewModel(container, engine)
@@ -276,16 +277,16 @@ class TrainingRetryTest {
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
                 startFen -> {
                     freeAnalysisCalls++
-                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"))
+                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
                 badFen -> {
                     badFenLineCalls++
                     // First call verifies the mistake; returning null on the second routes into fallbackMistakeHandling.
-                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2")) else null
+                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) else null
                 }
                 altFen -> {
                     altContinuationCalls++
-                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"))
+                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
                 else -> null
             }
@@ -366,7 +367,7 @@ class TrainingRetryTest {
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
                 if (fen == startFen) {
                     extensionCalls++
-                    return AnalysisLine("d2d8", ChessEngine.MATE_VALUE, 2, listOf("d2d8", "a8d8", "d1d8"))
+                    return AnalysisLine("d2d8", ChessEngine.MATE_VALUE, 2, listOf("d2d8", "a8d8", "d1d8"), depth = EngineAnalysisProfile.PUZZLE_GENERATION_DEPTH)
                 }
                 return null
             }
@@ -563,9 +564,9 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? =
                 if (fen == puzzle.fen) {
-                    AnalysisLine("d1d8", ChessEngine.MATE_VALUE - 100, 1, listOf("d1d8"))
+                    AnalysisLine("d1d8", ChessEngine.MATE_VALUE - 100, 1, listOf("d1d8"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("a7d7", 50, null, emptyList())
+                    AnalysisLine("a7d7", 50, null, emptyList(), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             override suspend fun getBestMove(fen: String, depthLimit: Int): String? = "a7d7"
         }
@@ -690,14 +691,37 @@ class TrainingRetryTest {
             override fun stop() = Unit
             override fun destroy() = Unit
         }
+        val shallowEngine = object : ChessEngine by unavailableEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
+                AnalysisLine(
+                    "a7a6",
+                    0,
+                    null,
+                    listOf("a7a6"),
+                    depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH - 1
+                )
+        }
+        val boundedEngine = object : ChessEngine by unavailableEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
+                AnalysisLine(
+                    "a7a6",
+                    0,
+                    null,
+                    listOf("a7a6"),
+                    depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH,
+                    bound = "upperbound"
+                )
+        }
         val slowerMateEngine = object : ChessEngine by unavailableEngine {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine {
                 // Лучший (3. Bb5 -> .../1B2p3/...) оставляет сопернику -М1 (-99900), альтернатива (3. Bc4) оставляет -М2 (-99800)
                 return if (fen.contains("/1B2p3/")) {
-                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 100), -1, listOf("a7a6"))
+                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 100), -1, listOf("a7a6"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 200), -2, listOf("a7a6"))
+                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 200), -2, listOf("a7a6"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             }
         }
@@ -714,6 +738,16 @@ class TrainingRetryTest {
             assertEquals(0, afterUnavailable.attemptsCount)
             assertFalse(afterUnavailable.isSolved)
             assertTrue(afterUnavailable.feedback.contains("попытка не засчитана"))
+
+            for (untrustedEngine in listOf(shallowEngine, boundedEngine)) {
+                withContext(Dispatchers.Main) {
+                    vm.submitRetryMove(Move(Square.F1, Square.C4), engine = untrustedEngine)
+                }
+                awaitIdleRetry()
+                val afterUntrusted = withContext(Dispatchers.Main) { vm.retryState.value!! }
+                assertEquals("Shallow/bounded scores must not count as an attempt", 0, afterUntrusted.attemptsCount)
+                assertFalse(afterUntrusted.isSolved)
+            }
 
             withContext(Dispatchers.Main) {
                 vm.submitRetryMove(Move(Square.F1, Square.C4), engine = slowerMateEngine)
@@ -774,9 +808,9 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine {
                 return if (fen.contains(" w ")) {
-                    AnalysisLine("a3a4", 500, null, listOf("a3a4"))
+                    AnalysisLine("a3a4", 500, null, listOf("a3a4"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("d8d1", ChessEngine.MATE_VALUE - 100, 1, listOf("d8d1"))
+                    AnalysisLine("d8d1", ChessEngine.MATE_VALUE - 100, 1, listOf("d8d1"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             }
         }

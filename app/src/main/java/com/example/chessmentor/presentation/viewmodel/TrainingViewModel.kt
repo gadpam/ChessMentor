@@ -1349,6 +1349,7 @@ class TrainingViewModel(
                 val engine = verificationEngine
                 if (engine.init()) {
                     val line = engine.getBestMoveWithLine(board.fen, PUZZLE_GEN_DEPTH)
+                        ?.takeIf { it.isUnboundedAtDepth(PUZZLE_GEN_DEPTH) }
                     val validatedPv = normalizeSequenceToUci(
                         board.fen,
                         line?.principalVariation?.take(MAX_SOLUTION_PLIES).orEmpty()
@@ -1721,7 +1722,9 @@ class TrainingViewModel(
         try {
             val engine = verificationEngine
             if (!engine.init()) return@withContext emptyList()
-            val line = engine.getBestMoveWithLine(fenAfterUserMove, VERIFICATION_DEPTH) ?: return@withContext emptyList()
+            val line = engine.getBestMoveWithLine(fenAfterUserMove, VERIFICATION_DEPTH)
+                ?.takeIf { it.isUnboundedAtDepth(VERIFICATION_DEPTH) }
+                ?: return@withContext emptyList()
             val validated = normalizeSequenceToUci(fenAfterUserMove, line.principalVariation.take(maxPlies))
             if (validated.size < 2) return@withContext emptyList()
             if (validated.size % 2 == 0) validated else validated.dropLast(1)
@@ -1887,7 +1890,10 @@ class TrainingViewModel(
                 engine.getBestMoveWithLine(fenBefore, VERIFICATION_DEPTH)
             }
 
-            if (punishmentLineObj == null || bestMoveLineObj == null) {
+            if (
+                punishmentLineObj?.isUnboundedAtDepth(VERIFICATION_DEPTH) != true ||
+                bestMoveLineObj?.isUnboundedAtDepth(VERIFICATION_DEPTH) != true
+            ) {
                 fallbackMistakeHandling(fenBefore, userMove)
                 return
             }
@@ -2664,6 +2670,7 @@ class TrainingViewModel(
                         EngineAnalysisProfile.interactiveDepth(container.engineSettingsRepository.getSettings())
                     }.getOrDefault(FREE_ANALYSIS_DEPTH)
                     engine.getBestMoveWithLine(fen, depth)
+                        ?.takeIf { it.isUnboundedAtDepth(depth) }
                 }
 
                 val latest = _uiState.value
@@ -2672,7 +2679,7 @@ class TrainingViewModel(
                 if (result == null) {
                     _uiState.value = latest.copy(
                         isAnalyzingPosition = false,
-                        analysisEvalText = "Движок недоступен",
+                        analysisEvalText = "Полная оценка недоступна",
                         analysisBestMoveSan = null,
                         analysisBestMoveUci = null
                     )

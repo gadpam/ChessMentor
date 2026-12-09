@@ -242,8 +242,11 @@ class StockfishEngine(
         fen: String,
         depthLimit: Int,
         count: Int
-    ): List<AnalysisLine>? = runCancellableSearch {
-        nativeGetMultiPvLines(fen, depthLimit, count.coerceIn(1, 5))?.let(MultiPvLineCodec::decode)
+    ): List<AnalysisLine>? {
+        if (count !in 1..ChessEngine.MAX_MULTI_PV_COUNT) return null
+        return runCancellableSearch {
+            nativeGetMultiPvLines(fen, depthLimit, count)?.let(MultiPvLineCodec::decode)
+        }
     }
 
     override suspend fun setOption(name: String, value: String) = withContext(Dispatchers.Default) {
@@ -467,39 +470,7 @@ class StockfishEngine(
         }
     }
 
-    /**
-     * Формат строки от JNI: "<bestMove>\t<score>\t<pv>".
-     * Мат кодируется в score (см. ChessEngine.MATE_VALUE), поэтому mateIn вычисляем из него.
-     */
-    private fun decodeAnalysisLine(encoded: String): AnalysisLine? {
-        val parts = encoded.split('\t')
-        if (parts.size < 3) return null
-
-        val bestMove = parts[0].trim()
-        val score = parts[1].toIntOrNull() ?: return null
-        val pv = parts[2]
-            .split(' ')
-            .filter { it.isNotBlank() }
-
-        val mateIn = if (ChessEngine.isMateScore(score)) {
-            ChessEngine.getMateInMoves(score)
-        } else {
-            null
-        }
-
-        val normalizedPv = when {
-            pv.isNotEmpty() -> pv
-            bestMove.isNotEmpty() -> listOf(bestMove)
-            else -> emptyList()
-        }
-
-        return AnalysisLine(
-            bestMove = bestMove,
-            score = score,
-            mateIn = mateIn,
-            principalVariation = normalizedPv
-        )
-    }
+    private fun decodeAnalysisLine(encoded: String): AnalysisLine? = AnalysisLineCodec.decode(encoded)
 
     private external fun nativeInit(netPath: String): Boolean
     private external fun nativeStop()

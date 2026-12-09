@@ -67,7 +67,7 @@ data class DecisionBreadthAssessment(
 object DecisionBreadthClassifier {
     const val NEAR_EQUAL_MAX_GAP_CP = 25
     const val CLEAR_ENGINE_LEADER_MIN_GAP_CP = 100
-    const val MAX_REQUESTED_CANDIDATES = 5
+    const val MAX_REQUESTED_CANDIDATES = ChessEngine.MAX_MULTI_PV_COUNT
     private val UCI_MOVE_REGEX = Regex("^[a-h][1-8][a-h][1-8][qrbn]?$")
 
     /**

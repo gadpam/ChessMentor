@@ -701,9 +701,13 @@ class BoardViewModel : ViewModel() {
                 val verdict = withContext(Dispatchers.IO) {
                     if (!engine.init()) return@withContext EngineEquivVerdict.UNAVAILABLE
                     val oppAfterAttempt = engine.getBestMoveWithLine(fenAfterAttempt, RETRY_EQUIV_CHECK_DEPTH)
-                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
+                        ?.takeIf {
+                            it.bestMove.isNotBlank() && it.isUnboundedAtDepth(RETRY_EQUIV_CHECK_DEPTH)
+                        } ?: return@withContext EngineEquivVerdict.UNAVAILABLE
                     val oppAfterBest = engine.getBestMoveWithLine(fenAfterBest, RETRY_EQUIV_CHECK_DEPTH)
-                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
+                        ?.takeIf {
+                            it.bestMove.isNotBlank() && it.isUnboundedAtDepth(RETRY_EQUIV_CHECK_DEPTH)
+                        } ?: return@withContext EngineEquivVerdict.UNAVAILABLE
                     val moverScoreAttempt = -oppAfterAttempt.score
                     val moverScoreBest = -oppAfterBest.score
                     when {

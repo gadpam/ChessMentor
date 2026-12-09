@@ -389,8 +389,10 @@ class AnalyzeGameUseCase(
 
         // Один поиск Stockfish на каждую позицию даёт и оценку, и лучшую линию для следующего полухода
         var pendingLine = chessEngine.getBestMoveWithLine(board.fen, depthLimit = analysisDepth)
+            ?.takeIf { it.isUnboundedAtDepth(analysisDepth) }
             ?: throw EngineAnalysisException(
-                "Движок не вернул оценку стартовой позиции. Проверьте движок и повторите разбор."
+                "Движок не вернул полную оценку стартовой позиции на требуемой глубине. " +
+                    "Проверьте движок и повторите разбор."
             )
         val initialEvalWhite = toWhitePerspective(pendingLine.score, board.sideToMove)
         evaluations.add(initialEvalWhite)
@@ -457,6 +459,7 @@ class AnalyzeGameUseCase(
                         principalVariation = emptyList()
                     )
                     else -> chessEngine.getBestMoveWithLine(fenAfter, depthLimit = analysisDepth)
+                        ?.takeIf { it.isUnboundedAtDepth(analysisDepth) }
                 }
 
                 // Терминальные позиции обработаны выше, поэтому здесь отсутствие линии

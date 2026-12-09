@@ -97,8 +97,8 @@ Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMove(JNIEn
     return toJString(env, move);
 }
 
-// Формат результата: "<bestMove>\t<score>\t<pv>", разбирается в decodeAnalysisLine.
-// В терминальных позициях (мат/пат) bestMove и pv пустые, но score передаётся.
+// Формат результата: "<bestMove>\t<score>\t<pv>\t<depth>\t<bound>", разбирается в decodeAnalysisLine.
+// В терминальных позициях (мат/пат) bestMove и pv пустые, score передаётся, depth может быть 0.
 JNIEXPORT jstring JNICALL
 Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMoveWithLine(
   JNIEnv* env, jobject /*thiz*/, jstring fen, jint depth) {
@@ -106,7 +106,8 @@ Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMoveWithLi
     if (!line.ok)
         return nullptr;
 
-    const std::string encoded = line.bestMove + "\t" + std::to_string(line.score) + "\t" + line.pv;
+    const std::string encoded = line.bestMove + "\t" + std::to_string(line.score) + "\t" + line.pv + "\t"
+                               + std::to_string(line.depth) + "\t" + line.bound;
     return toJString(env, encoded);
 }
 

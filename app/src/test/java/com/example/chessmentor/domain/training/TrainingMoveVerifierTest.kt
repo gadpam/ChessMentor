@@ -14,7 +14,11 @@ import org.junit.Test
 class TrainingMoveVerifierTest {
     private val fen = Board().fen
     private val move = Move(Square.D2, Square.D4)
-    private fun line(uci: String, cp: Int) = AnalysisLine(uci, cp, null, listOf(uci))
+    private fun line(
+        uci: String,
+        cp: Int,
+        depth: Int = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+    ) = AnalysisLine(uci, cp, null, listOf(uci), depth = depth)
     private fun engine(ready: Boolean = true, search: (String) -> AnalysisLine?) = object : ChessEngine {
         override suspend fun init() = ready
         override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) = search(fen)
@@ -61,6 +65,23 @@ class TrainingMoveVerifierTest {
             "Unknown bound markers must fail closed too",
             TrainingMoveQuality.UNAVAILABLE,
             verifyTrainingMove(unknownBound, fen, move, false)
+        )
+    }
+
+    @Test fun shallowEngineScoresAreUnavailableAtRootAndAfterTheAttempt() = runBlocking {
+        val shallowRoot = engine { line("e2e4", 50, depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH - 1) }
+        assertEquals(
+            TrainingMoveQuality.UNAVAILABLE,
+            verifyTrainingMove(shallowRoot, fen, Move(Square.E2, Square.E4), false)
+        )
+
+        val shallowAfterAttempt = engine { qFen ->
+            if (qFen == fen) line("e2e4", 100)
+            else line("d7d5", -80, depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH - 1)
+        }
+        assertEquals(
+            TrainingMoveQuality.UNAVAILABLE,
+            verifyTrainingMove(shallowAfterAttempt, fen, move, false)
         )
     }
 

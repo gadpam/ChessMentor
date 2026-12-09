@@ -20,6 +20,21 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StockfishSearchTest {
+    @Test fun multiPvRejectsInvalidCountBeforeInitializingOrSearching() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertNull(engine.getMultiPvLines("not a FEN", depthLimit = 4, count = 0))
+            assertNull(engine.getMultiPvLines("not a FEN", depthLimit = 4, count = 6))
+            assertEquals(
+                "Invalid requests must return before touching native engine state",
+                EngineStatus.Idle,
+                engine.status.value
+            )
+        } finally {
+            engine.destroy()
+        }
+    }
+
     @Test fun analysisAndMoveEvaluationFinishInTheAndroidProcess() = runBlocking {
         val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
         try {
@@ -28,6 +43,8 @@ class StockfishSearchTest {
             val board = Board()
             val line = requireNotNull(engine.getBestMoveWithLine(board.fen, 3))
             assertEquals(line.bestMove, line.principalVariation.first())
+            assertTrue("Reported depth should meet the request", line.depth >= 3)
+            assertTrue("A completed fixed-depth result should not be bounded", line.bound.isNullOrBlank())
             assertTrue(board.legalMoves().any { it.toString() == line.bestMove })
 
             // Training evaluates the position after the player's non-solution move.

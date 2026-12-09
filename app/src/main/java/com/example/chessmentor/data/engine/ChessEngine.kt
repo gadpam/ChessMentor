@@ -33,12 +33,15 @@ interface ChessEngine {
     suspend fun getBestMoveWithLine(fen: String, depthLimit: Int = 15): AnalysisLine?
 
     /**
-     * Запрашивает 1–5 кандидатов. Реализация без MultiPV возвращает не более одного.
-     * Меньший ответ сам по себе не доказывает, что позиция допускает только этот ход:
-     * вызывающий код обязан проверить число легальных ходов и полноту анализа.
+     * Запрашивает 1–5 кандидатов. Для count вне диапазона возвращает null без поиска.
+     * Реализация без MultiPV возвращает не более одного. Меньший ответ сам по себе не доказывает,
+     * что позиция допускает только этот ход: вызывающий код обязан проверить число легальных ходов
+     * и полноту анализа.
      */
-    suspend fun getMultiPvLines(fen: String, depthLimit: Int = 15, count: Int = 3): List<AnalysisLine>? =
-        getBestMoveWithLine(fen, depthLimit)?.let { listOf(it).take(count.coerceIn(1, 5)) }
+    suspend fun getMultiPvLines(fen: String, depthLimit: Int = 15, count: Int = 3): List<AnalysisLine>? {
+        if (count !in 1..MAX_MULTI_PV_COUNT) return null
+        return getBestMoveWithLine(fen, depthLimit)?.let { listOf(it).take(count) }
+    }
 
     suspend fun setOption(name: String, value: String)
 
@@ -68,6 +71,7 @@ interface ChessEngine {
     companion object {
         const val MATE_VALUE = 100000
         const val MATE_THRESHOLD = 90000
+        const val MAX_MULTI_PV_COUNT = 5
 
         private val DEFAULT_READY_STATUS: StateFlow<EngineStatus> =
             MutableStateFlow<EngineStatus>(EngineStatus.Ready()).asStateFlow()
@@ -127,4 +131,8 @@ data class AnalysisLine(
     val depth: Int = 0,
     val bound: String? = null,                // lowerbound / upperbound, если движок сообщил границу
     val wdl: WdlStats? = null                 // W/D/L в промилле, перспектива стороны, которая ходит
-)
+) {
+    /** A completed, unbounded engine estimate at the requested depth; not a chess-truth guarantee. */
+    fun isUnboundedAtDepth(minimumDepth: Int): Boolean =
+        minimumDepth >= 0 && depth >= minimumDepth && bound.isNullOrBlank()
+}
