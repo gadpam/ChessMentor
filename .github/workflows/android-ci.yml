@@ -79,6 +79,11 @@ jobs:
       - name: Validate Gradle Wrapper JAR
         uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
+      - name: Install DecisionBreadth validation dependency
+        run: |
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/decision-breadth-deps" -r .github/scripts/requirements-decision-breadth.txt
+          echo "PYTHONPATH=$RUNNER_TEMP/decision-breadth-deps${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+
       - name: Run Python preflight & CI script tests
         run: |
           python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
