@@ -27,6 +27,6 @@ class ChessEngineMultiPvContractTest {
         assertEquals("Invalid requests must not reach an engine search", 0, searchCalls)
 
         assertEquals(1, engine.getMultiPvLines("startpos", count = 1)?.size)
-        assertEquals(2, searchCalls)
+        assertEquals(1, searchCalls)
     }
 }

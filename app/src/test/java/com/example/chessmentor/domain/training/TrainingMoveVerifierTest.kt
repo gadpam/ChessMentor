@@ -130,9 +130,15 @@ class TrainingMoveVerifierTest {
 
         val engine = engine { qFen ->
             when (qFen) {
-                philidor.fen -> AnalysisLine("f2h3", m3Score, 3, listOf("f2h3"))
-                boardOptimal.fen -> AnalysisLine("g1h1", oppM2Score, -2, listOf("g1h1"))
-                boardSlower.fen -> AnalysisLine("g1h1", oppM3Score, -3, listOf("g1h1"))
+                philidor.fen -> AnalysisLine(
+                    "f2h3", m3Score, 3, listOf("f2h3"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+                )
+                boardOptimal.fen -> AnalysisLine(
+                    "g1h1", oppM2Score, -2, listOf("g1h1"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+                )
+                boardSlower.fen -> AnalysisLine(
+                    "g1h1", oppM3Score, -3, listOf("g1h1"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+                )
                 else -> null
             }
         }
