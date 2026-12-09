@@ -82,6 +82,19 @@ tail = " | ".join(l.strip() for l in lines[-35:] if l.strip())
 if tail:
     print(f"::error title=DeviceTestGradle::{tail[:1200]}")
 PY
+  python3 - <<'PY'
+from pathlib import Path
+import xml.etree.ElementTree as ET
+reports = list(Path('app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml'))
+for report in reports:
+    for case in ET.parse(report).iter('testcase'):
+        for problem in [*case.findall('failure'), *case.findall('error')]:
+            detail = (problem.text or problem.get('message') or '').strip()
+            excerpt = ' | '.join(detail.splitlines()[:12])[:1200]
+            message = f"{case.get('classname')}.{case.get('name')}: {excerpt}"
+            escaped = message.replace('%', '%25').replace('\\r', '%0D')
+            print(f'::error title=AndroidDeviceTest::{escaped}')
+PY
   exit "${status}"
 fi
 

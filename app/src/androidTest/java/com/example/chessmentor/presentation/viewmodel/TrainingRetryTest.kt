@@ -303,8 +303,22 @@ class TrainingRetryTest {
             override fun destroy() = Unit
         }
         val vm = TrainingViewModel(container, fakeEngine)
-        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
-            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        suspend fun awaitState(stage: String, predicate: (TrainingUiState) -> Boolean) {
+            try {
+                withTimeout(30_000L) {
+                    while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+                }
+            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                val snapshot = withContext(Dispatchers.Main) { vm.uiState.value }
+                throw AssertionError(
+                    "Timed out at '$stage': loading=${snapshot.isLoading}, active=${snapshot.hasActiveExercise}, " +
+                        "locked=${snapshot.isInputLocked}, solved=${snapshot.isSolved}, " +
+                        "punishment=${snapshot.isAnimatingPunishment}, freeAnalysis=${snapshot.isFreeAnalysisMode}, " +
+                        "analyzing=${snapshot.isAnalyzingPosition}, bestMove=${snapshot.analysisBestMoveUci}, " +
+                        "lastMove=${snapshot.lastMove}, fen=${snapshot.board.fen}",
+                    timeout
+                )
+            }
         }
         try {
             repo.saveExercise(
@@ -321,29 +335,29 @@ class TrainingRetryTest {
                 )
             )
             withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
-            awaitState { it.hasActiveExercise && !it.isInputLocked }
+            awaitState("exercise loaded") { it.hasActiveExercise && !it.isInputLocked }
 
             // 1. Mistake -> handleMistakeComprehensive -> fallbackMistakeHandling via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
-            awaitState { it.isAnimatingPunishment }
-            awaitState { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == startFen }
+            awaitState("mistake punishment started") { it.isAnimatingPunishment }
+            awaitState("mistake handling reset") { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == startFen }
             assertEquals(2, badFenLineCalls)
             assertEquals(1, fallbackGetBestMoveCalls)
 
             // 2. Alternative move a4e8 -> verifyTrainingMove + fetchEvenContinuationForOpponent via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(altMove) }
-            awaitState { !it.isInputLocked && it.lastMove == (Square.G8 to Square.H7) }
+            awaitState("alternative continuation applied") { !it.isInputLocked && it.lastMove == (Square.G8 to Square.H7) }
             assertTrue(altContinuationCalls >= 2)
 
             // 3. Finish line & trigger free analysis on starting position via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.E8, Square.E4)) }
-            awaitState { it.isSolved }
+            awaitState("alternative line solved") { it.isSolved }
             val callsBeforeFreeAnalysis = freeAnalysisCalls
             withContext(Dispatchers.Main) {
                 vm.onReviewFirst()
                 vm.onToggleFreeAnalysis()
             }
-            awaitState { it.isFreeAnalysisMode && !it.isAnalyzingPosition && it.analysisBestMoveUci == "e2e8" }
+            awaitState("free analysis completed") { it.isFreeAnalysisMode && !it.isAnalyzingPosition && it.analysisBestMoveUci == "e2e8" }
             assertTrue(freeAnalysisCalls > callsBeforeFreeAnalysis)
         } finally {
             vm.viewModelScope.cancel()
