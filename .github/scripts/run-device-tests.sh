@@ -15,7 +15,7 @@ smoke_diagnostics() {
     adb devices -l || true
     adb shell getconf PAGE_SIZE || true
     # Capture the whole available buffer, not just the last 1000 often-noisy lines.
-    adb logcat -d -v threadtime > "${log_dir}/emulator-logcat.txt" || true
+    adb logcat -b all -d -v threadtime > "${log_dir}/emulator-logcat.txt" || true
     python3 .github/scripts/device_test_diagnostics.py \
       --reports "${log_dir}/connected" \
       --gradle-log "${log_dir}/device-test.log" \

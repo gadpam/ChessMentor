@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from device_test_diagnostics import (
-    GRADLE_FAILURE, LOGCAT_CRASH, annotation, gradle_failure_context, log_diagnostics, report_diagnostics,
+    GRADLE_FAILURE, LOGCAT_CRASH, annotation, gradle_failure_context, log_diagnostics,
+    native_backtraces, report_diagnostics,
 )
 
 
@@ -54,6 +55,25 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertIn('com.example.chessmentor', crash[1])
             self.assertEqual(1, len(log_diagnostics(path, GRADLE_FAILURE, 'InstrumentationFailure')))
             self.assertLess(len(annotation('Test', 'x' * 3000)), 2000)
+
+    def test_native_backtrace_is_filtered_bounded_and_not_assumed_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'logcat'
+            path.write_text('01 F DEBUG : Cmdline: com.other.app\n'
+                            '01 F DEBUG : #00 pc 00 /unrelated.so\n'
+                            '01 F DEBUG : Cmdline: com.example.chessmentor\n'
+                            '01 F DEBUG : signal 11 (SIGSEGV)\n'
+                            '01 F DEBUG : backtrace:\n'
+                            '01 F DEBUG : #00 pc 123 /libstockfish-lib.so\n'
+                            '01 F DEBUG : #01 pc 456 /libc.so\n'
+                            '01 F DEBUG : Cmdline: another.app\n'
+                            '01 F DEBUG : #00 pc 00 /not-ours.so\n', encoding='utf-8')
+            output = native_backtraces(path)
+            self.assertEqual(1, len(output))
+            self.assertIn('/libstockfish-lib.so', output[0])
+            self.assertNotIn('/not-ours.so', output[0])
+            self.assertNotIn('/unrelated.so', output[0])
+            self.assertEqual([], native_backtraces(Path(tmp) / 'missing'))
 
     def test_gradle_failure_context_includes_reason_not_stack_trace(self):
         with tempfile.TemporaryDirectory() as tmp:

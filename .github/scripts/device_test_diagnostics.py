@@ -63,6 +63,38 @@ def log_diagnostics(path: Path, pattern: re.Pattern[str], title: str, limit: int
     return [annotation(title, line) for line in matches[-limit:]]
 
 
+def native_backtraces(path: Path) -> list[str]:
+    """Extract bounded DEBUG tombstone excerpts for our app or system_server.
+
+    Logcat may have no tombstone, or the relevant buffer may have wrapped. The
+    absence of an excerpt is not evidence that no native crash occurred.
+    """
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return [annotation('NativeBacktrace', f'Cannot read {path}: {exc}')]
+    debug = re.compile(r'\bDEBUG\s*:')
+    cmdline = re.compile(r'Cmdline:\s*(?:com\.example\.chessmentor(?::[\w.]+)?|system_server)(?:\s|$)')
+    frame = re.compile(r'#\d+\s+pc\s')
+    starts = [i for i, line in enumerate(lines) if debug.search(line) and cmdline.search(line)]
+    result = []
+    for start in starts[-2:]:
+        excerpt = [lines[start].strip()]
+        for line in lines[start + 1:start + 160]:
+            if not debug.search(line):
+                continue
+            if 'Cmdline:' in line:
+                break
+            if frame.search(line) or any(token in line for token in ('signal ', 'Abort message:', 'backtrace:')):
+                excerpt.append(line.strip())
+        # Separate chunks avoid truncating the whole trace at the annotation limit.
+        for offset in range(0, min(len(excerpt), 25), 5):
+            result.append(annotation('NativeBacktrace', '\n'.join(excerpt[offset:offset + 5])))
+    return result
+
+
 def gradle_failure_context(path: Path) -> list[str]:
     if not path.is_file():
         return []
@@ -93,7 +125,8 @@ def main() -> None:
     for line in (report_diagnostics(args.reports)
                  + gradle_failure_context(args.gradle_log)
                  + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure')
-                 + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')):
+                 + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')
+                 + native_backtraces(args.logcat)):
         print(line)
 
 
