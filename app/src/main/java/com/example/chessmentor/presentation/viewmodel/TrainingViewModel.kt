@@ -1873,14 +1873,14 @@ class TrainingViewModel(
         try {
             val engine = verificationEngine
             if (!engine.init()) {
-                fallbackMistakeHandling(fenBefore, userMove)
+                fallbackMistakeHandling(fenBefore)
                 return
             }
 
             val boardAfterPlayer = Board()
             boardAfterPlayer.loadFromFen(fenBefore)
             if (!boardAfterPlayer.doMove(userMove)) {
-                fallbackMistakeHandling(fenBefore, userMove)
+                fallbackMistakeHandling(fenBefore)
                 return
             }
 
@@ -1896,7 +1896,7 @@ class TrainingViewModel(
                 punishmentLineObj?.isUnboundedAtDepth(VERIFICATION_DEPTH) != true ||
                 bestMoveLineObj?.isUnboundedAtDepth(VERIFICATION_DEPTH) != true
             ) {
-                fallbackMistakeHandling(fenBefore, userMove)
+                fallbackMistakeHandling(fenBefore)
                 return
             }
 
@@ -1918,7 +1918,7 @@ class TrainingViewModel(
                 null
             }
             if (analysis == null) {
-                fallbackMistakeHandling(fenBefore, userMove)
+                fallbackMistakeHandling(fenBefore)
                 return
             }
 
@@ -1930,7 +1930,7 @@ class TrainingViewModel(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error in handleMistakeComprehensive", e)
-            fallbackMistakeHandling(fenBefore, userMove)
+            fallbackMistakeHandling(fenBefore)
         }
     }
 
@@ -1996,46 +1996,15 @@ class TrainingViewModel(
         }
     }
 
-    private suspend fun fallbackMistakeHandling(fenBefore: String, userMove: Move) {
-        try {
-            val engine = verificationEngine
-            if (engine.init()) {
-                val boardAfterPlayer = Board()
-                boardAfterPlayer.loadFromFen(fenBefore)
-                if (boardAfterPlayer.doMove(userMove)) {
-                    val punishmentUci = withContext(Dispatchers.IO) {
-                        engine.getBestMove(boardAfterPlayer.fen, VERIFICATION_DEPTH)
-                    }
-
-                    val arrow = punishmentUci?.let { createArrowFromUci(it, Color(0xAAF44336)) }
-                    if (punishmentUci != null && arrow != null) {
-                        _uiState.value = _uiState.value.copy(
-                            arrows = listOf(arrow),
-                            feedbackMessage = "Ответ соперника",
-                            currentMistakeAnalysis = null
-                        )
-
-                        delay(ANIMATION_DELAY_MS)
-                        val parsed = ChessMoveUtils.parseUciMove(boardAfterPlayer, punishmentUci)
-                        if (parsed != null && boardAfterPlayer.doMove(parsed)) {
-                            _uiState.value = _uiState.value.copy(
-                                board = boardAfterPlayer,
-                                lastMove = parsed.from to parsed.to
-                            )
-                        }
-                    }
-                }
-            } else {
-                _uiState.value = _uiState.value.copy(
-                    feedbackMessage = "Не лучший ход"
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Fallback mistake handling failed", e)
-            _uiState.value = _uiState.value.copy(feedbackMessage = "Неверный ход")
-        }
+    private suspend fun fallbackMistakeHandling(fenBefore: String) {
+        // The move verdict was established separately; do not present a new,
+        // unvalidated engine move as an explanation when the line is unavailable.
+        _uiState.value = _uiState.value.copy(
+            arrows = emptyList(),
+            currentMistakeAnalysis = null,
+            showBetterMoveHint = false,
+            feedbackMessage = "Ход не принят. Объяснение сейчас недоступно."
+        )
 
         delay(PUNISHMENT_DISPLAY_MS)
         if (attemptMistakeCount >= MAX_WRONG_ATTEMPTS_PER_PUZZLE) {
@@ -2049,11 +2018,11 @@ class TrainingViewModel(
                 saveFailRecord = shouldSaveFail
             )
         } else {
-            resetToPosition(fenBefore, keepAnalysis = false)
+            resetToPosition(fenBefore, keepAnalysis = false, explanationUnavailable = true)
         }
     }
 
-    private fun resetToPosition(fen: String, keepAnalysis: Boolean) {
+    private fun resetToPosition(fen: String, keepAnalysis: Boolean, explanationUnavailable: Boolean = false) {
         if (fen.isBlank()) return
         val board = Board()
         board.loadFromFen(fen)
@@ -2073,6 +2042,8 @@ class TrainingViewModel(
             if (keptExplanation != null) {
                 append('\n')
                 append(keptExplanation)
+            } else if (explanationUnavailable) {
+                append("\nОбъяснение сейчас недоступно.")
             }
             if (coaching != null) {
                 append('\n')

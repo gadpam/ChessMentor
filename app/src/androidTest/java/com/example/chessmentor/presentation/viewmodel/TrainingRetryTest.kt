@@ -351,7 +351,85 @@ class TrainingRetryTest {
         }
     }
 
-    @Test fun verificationEngineHandlesMistakeFallbackContinuationAndFreeAnalysis() = runBlocking {
+    @Test fun invalidExplanationLinesDoNotCreateAnUnverifiedOpponentResponse() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val startFen = "4r1k1/5pp1/7p/8/Q7/8/4RPPP/4R1K1 w - - 0 1"
+        val move = Move(Square.H2, Square.H3)
+        val afterFen = Board().apply { loadFromFen(startFen); check(doMove(move)) }.fen
+        val depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+        val validResponse = AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depth)
+        val cases = listOf(
+            "bound" to validResponse.copy(bound = "lowerbound"),
+            "illegal PV" to validResponse.copy(principalVariation = listOf("e8e2", "a1a8")),
+            "unfinished mate" to validResponse.copy(score = 99900, mateIn = 1)
+        )
+
+        for ((name, badExplanation) in cases) {
+            val user = container.userRepository.save(
+                User(nickname = "Explanation", email = "explain_${System.nanoTime()}@test.local", passwordHash = "test")
+            )
+            val uid = requireNotNull(user.id)
+            val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+            val gid = requireNotNull(game.id)
+            var responseCalls = 0
+            var unverifiedCalls = 0
+            val fake = object : ChessEngine {
+                override suspend fun init() = true
+                override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
+                    startFen -> AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = depthLimit)
+                    afterFen -> if (++responseCalls == 1) validResponse else badExplanation
+                    else -> null
+                }
+                override suspend fun getBestMove(fen: String, depthLimit: Int): String? {
+                    unverifiedCalls++
+                    return "e8e2"
+                }
+                override suspend fun evaluate(fen: String, depthLimit: Int) = 0
+                override suspend fun setOption(name: String, value: String) = Unit
+                override fun stop() = Unit
+                override fun destroy() = Unit
+            }
+            val vm = TrainingViewModel(container, fake)
+            val repo = container.exerciseRepository
+            try {
+                repo.saveExercise(Exercise(
+                    fenPosition = startFen,
+                    solutionMoves = listOf("e2e8", "g8h7", "a4c2"),
+                    tacticalPattern = TacticalPattern.BACK_RANK_MATE,
+                    patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                    difficultyRating = 45,
+                    theme = TacticalTheme.TACTIC,
+                    createdFrom = ExerciseSource.MISTAKE,
+                    sourceGameId = gid,
+                    sourceMoveNumber = 1
+                ))
+                withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+                withTimeout(15_000L) {
+                    while (!withContext(Dispatchers.Main) { vm.uiState.value.hasActiveExercise && !vm.uiState.value.isInputLocked }) delay(20)
+                }
+                withContext(Dispatchers.Main) { vm.onMoveMade(move) }
+                withTimeout(15_000L) {
+                    while (withContext(Dispatchers.Main) { vm.uiState.value.feedbackMessage != "Ход не принят. Объяснение сейчас недоступно." }) delay(20)
+                }
+                val state = withContext(Dispatchers.Main) { vm.uiState.value }
+                assertEquals(name, afterFen, state.board.fen)
+                assertTrue(name, state.arrows.isEmpty())
+                assertEquals(name, null, state.currentMistakeAnalysis)
+                assertEquals(name, 1, state.sessionStats.failed)
+                assertFalse(name, state.checkUnavailable)
+                assertEquals(name, 2, responseCalls)
+                assertEquals(name, 0, unverifiedCalls)
+                assertEquals(name, 1, repo.getAttemptsByUserId(uid).size)
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.deleteBySourceGameId(gid)
+                container.gameRepository.deleteById(gid)
+                container.userRepository.deleteById(uid)
+            }
+        }
+    }
+
+    @Test fun unavailableExplanationDoesNotInventResponseOrUndoVerdictAndContinuationStillWorks() = runBlocking {
         val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
         val user = container.userRepository.save(User(nickname = "VerifyEngine", email = "vengine${System.nanoTime()}@test.local", passwordHash = "test"))
         val uid = requireNotNull(user.id)
@@ -443,12 +521,26 @@ class TrainingRetryTest {
             withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
             awaitState("exercise loaded") { it.hasActiveExercise && !it.isInputLocked }
 
-            // 1. Mistake -> handleMistakeComprehensive -> fallbackMistakeHandling via verificationEngine
+            // The move is independently rejected, but the later explanation search is unavailable.
+            // No unverified fallback move should be searched for or shown as an opponent response.
             withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
-            awaitState("mistake punishment started") { it.isAnimatingPunishment }
+            awaitState("explanation unavailable") {
+                it.isAnimatingPunishment && it.feedbackMessage == "Ход не принят. Объяснение сейчас недоступно."
+            }
+            val unavailable = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertEquals(badFen, unavailable.board.fen)
+            assertTrue(unavailable.arrows.isEmpty())
+            assertEquals(null, unavailable.currentMistakeAnalysis)
+            assertEquals(1, unavailable.sessionStats.failed)
+            assertFalse(unavailable.checkUnavailable)
+            assertEquals(1, repo.getAttemptsByUserId(uid).size)
+            assertFalse(repo.getAttemptsByUserId(uid).single().solved)
             awaitState("mistake handling reset") { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == startFen }
+            val reset = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertTrue(reset.feedbackMessage.orEmpty().contains("Объяснение сейчас недоступно"))
+            assertEquals(1, reset.sessionStats.failed)
             assertEquals(2, badFenLineCalls)
-            assertEquals(1, fallbackGetBestMoveCalls)
+            assertEquals(0, fallbackGetBestMoveCalls)
 
             // 2. Alternative move a4e8 -> verifyTrainingMove + fetchEvenContinuationForOpponent via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(altMove) }
