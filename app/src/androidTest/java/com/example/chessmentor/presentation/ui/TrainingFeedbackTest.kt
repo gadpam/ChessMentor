@@ -222,13 +222,12 @@ class TrainingFeedbackTest {
 
     @Test fun pausedTrainingPanelShowsResumeAndHidesHints() {
         var resumed = false
+        var state by mutableStateOf(TrainingUiState(
+            hasActiveExercise = true, isInputLocked = true, isPaused = true, checkUnavailable = true
+        ))
         ui.setContent {
             BottomControlPanel(
-                uiState = TrainingUiState(
-                    hasActiveExercise = true,
-                    isInputLocked = true,
-                    isPaused = true
-                ),
+                uiState = state,
                 bottomInset = 0.dp,
                 startInset = 0.dp,
                 endInset = 0.dp,
@@ -251,8 +250,13 @@ class TrainingFeedbackTest {
         }
         ui.onNodeWithText("Помощь").assertDoesNotExist()
         ui.onNodeWithText("Пропустить").assertDoesNotExist()
+        ui.onNodeWithText("Повторить проверку").assertDoesNotExist()
+        ui.onNodeWithText("Вернуться к позиции").assertDoesNotExist()
         ui.onNodeWithText("Продолжить задачу").assertIsDisplayed().performClick()
         assertTrue(resumed)
+        ui.runOnIdle { state = state.copy(isPaused = false) }
+        ui.onNodeWithText("Повторить проверку").assertIsDisplayed()
+        ui.onNodeWithText("Вернуться к позиции").assertIsDisplayed()
     }
 
     @Test fun smartSessionProgressBar_displaysSessionScopedCountsNotGlobalCleanCount() {

@@ -180,8 +180,7 @@ private data class PendingMoveCheck(
     val move: Move,
     val previousThinkMs: Long?,
     val previousPlyTurnStartedAt: Long,
-    val previousPlyThinkMs: Long?,
-    val startedAt: Long
+    val previousPlyThinkMs: Long?
 )
 
 private data class AttemptSnapshot(
@@ -196,7 +195,8 @@ private data class AttemptSnapshot(
 
 class TrainingViewModel(
     private val container: AppContainer,
-    private val verificationEngine: ChessEngine = container.chessEngine
+    private val verificationEngine: ChessEngine = container.chessEngine,
+    private val clock: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
     companion object {
@@ -227,6 +227,7 @@ class TrainingViewModel(
     private var startTime: Long = 0
     private var plyTurnStartedAt: Long = 0
     private var pauseStartedAt: Long? = null
+    private var moveCheckClockHeld = false
     private var explanationReviewToken: Long? = null
     private var nextExplanationReviewToken = 0L
     private var firstMoveThinkTimeMs: Long? = null
@@ -643,6 +644,7 @@ class TrainingViewModel(
                 analysisJob?.cancel()
                 currentExercise = null
                 explanationReviewToken = null
+                moveCheckClockHeld = false
                 pauseStartedAt = null
                 val summary = TrainingSessionPlanner.buildSessionSummary(
                     totalExercises = total,
@@ -705,8 +707,8 @@ class TrainingViewModel(
         }
     }
 
-    private fun resumeClockAdjustment(nowMs: Long = System.currentTimeMillis()) {
-        if (explanationReviewToken != null) return
+    private fun resumeClockAdjustment(nowMs: Long = clock()) {
+        if (explanationReviewToken != null || moveCheckClockHeld) return
         val pausedAt = pauseStartedAt ?: return
         pauseStartedAt = null
         val pausedDelta = (nowMs - pausedAt).coerceAtLeast(0L)
@@ -717,9 +719,9 @@ class TrainingViewModel(
     /** Suspend calculation only while an active, playable exercise's explanation is open.
      * Tokens make a delayed Compose disposal harmless after an exercise change.
      */
-    internal fun beginExplanationReview(expectedState: TrainingUiState, nowMs: Long = System.currentTimeMillis()): Long? {
+    internal fun beginExplanationReview(expectedState: TrainingUiState, nowMs: Long = clock()): Long? {
         val state = _uiState.value
-        if (state !== expectedState || explanationReviewToken != null || state.isLoading ||
+        if (state !== expectedState || explanationReviewToken != null || moveCheckClockHeld || state.isLoading ||
             !state.hasActiveExercise || state.isSolved || state.isSolutionRevealed || state.isPaused ||
             state.isInputLocked || state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable
         ) return null
@@ -729,13 +731,19 @@ class TrainingViewModel(
         return token
     }
 
-    internal fun endExplanationReview(token: Long, nowMs: Long = System.currentTimeMillis()) {
+    internal fun endExplanationReview(token: Long, nowMs: Long = clock()) {
         if (explanationReviewToken != token) return
         explanationReviewToken = null
         if (!_uiState.value.isPaused) resumeClockAdjustment(nowMs)
     }
 
-    private fun effectiveElapsedSeconds(nowMs: Long = System.currentTimeMillis()): Int {
+    private fun finishMoveCheckClock(nowMs: Long = clock()) {
+        if (!moveCheckClockHeld) return
+        moveCheckClockHeld = false
+        if (!_uiState.value.isPaused) resumeClockAdjustment(nowMs)
+    }
+
+    private fun effectiveElapsedSeconds(nowMs: Long = clock()): Int {
         return TrainingPauseClock.elapsedSeconds(startTime, pauseStartedAt, nowMs)
     }
 
@@ -743,7 +751,7 @@ class TrainingViewModel(
      * Ставит активную задачу на паузу без сброса позиции, серии или уже использованных подсказок,
      * останавливая счётчик времени расчёта.
      */
-    fun onPauseTraining(nowMs: Long = System.currentTimeMillis()) {
+    fun onPauseTraining(nowMs: Long = clock()) {
         val state = _uiState.value
         if (state.isLoading || !state.hasActiveExercise || state.isSolved || state.isSolutionRevealed ||
             state.checkUnavailable || state.isPaused
@@ -763,16 +771,20 @@ class TrainingViewModel(
     /**
      * Снимает паузу и исключает время простоя из расчётного таймера задачи.
      */
-    fun onResumeTraining(nowMs: Long = System.currentTimeMillis()) {
+    fun onResumeTraining(nowMs: Long = clock()) {
         val state = _uiState.value
         if (!state.isPaused) return
         resumeClockAdjustment(nowMs)
         val keepLocked = state.isLoading || state.isSolved || state.isSolutionRevealed ||
-            state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable
+            state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable || moveCheckClockHeld
         _uiState.value = state.copy(
             isPaused = false,
             isInputLocked = keepLocked,
-            feedbackMessage = "Продолжайте — ваш ход"
+            feedbackMessage = when {
+                state.checkUnavailable -> "Не удалось оценить ход. Ошибка не засчитана."
+                moveCheckClockHeld -> "Проверяем вариант..."
+                else -> "Продолжайте — ваш ход"
+            }
         )
     }
 
@@ -846,12 +858,12 @@ class TrainingViewModel(
         val state = _uiState.value
         if (state.isLoading || state.isSolved || state.isSolutionRevealed || state.isAnimatingPunishment) return
         if (!state.hasActiveExercise || targetSequence.isEmpty()) return
+        currentJob?.cancel()
+        pendingCheck = null
+        finishMoveCheckClock()
         if (state.isPaused) {
             resumeClockAdjustment()
         }
-
-        currentJob?.cancel()
-        pendingCheck = null
         maxHintUsed = HintUsage.FULL_SOLUTION
 
         val remainingMoves = targetSequence.drop(currentMoveIndex)
@@ -1146,11 +1158,12 @@ class TrainingViewModel(
         failedAttemptSaved = false
         maxHintUsed = HintUsage.NONE
         isCurrentDailyAlreadySolved = false
-        val now = System.currentTimeMillis()
+        val now = clock()
         startTime = now
         plyTurnStartedAt = now
         pauseStartedAt = null
         explanationReviewToken = null
+        moveCheckClockHeld = false
         firstMoveThinkTimeMs = null
         currentPlyThinkTimeMs = null
         positionBeforePlayerMove = ""
@@ -1295,7 +1308,7 @@ class TrainingViewModel(
                     wasCapture -> TrainingSoundEvent.CAPTURE
                     else -> TrainingSoundEvent.MOVE
                 }
-                startTime = pauseStartedAt ?: System.currentTimeMillis()
+                startTime = pauseStartedAt ?: clock()
                 plyTurnStartedAt = startTime
                 firstMoveThinkTimeMs = null
                 currentPlyThinkTimeMs = null
@@ -1314,7 +1327,7 @@ class TrainingViewModel(
                 )
             } else {
                 val pausedNow = _uiState.value.isPaused || pauseStartedAt != null
-                startTime = pauseStartedAt ?: System.currentTimeMillis()
+                startTime = pauseStartedAt ?: clock()
                 plyTurnStartedAt = startTime
                 firstMoveThinkTimeMs = null
                 currentPlyThinkTimeMs = null
@@ -1329,7 +1342,7 @@ class TrainingViewModel(
             }
         } else {
             val pausedNow = _uiState.value.isPaused || pauseStartedAt != null
-            startTime = pauseStartedAt ?: System.currentTimeMillis()
+            startTime = pauseStartedAt ?: clock()
             plyTurnStartedAt = startTime
             firstMoveThinkTimeMs = null
             currentPlyThinkTimeMs = null
@@ -1425,7 +1438,7 @@ class TrainingViewModel(
             return
         }
 
-        if (explanationReviewToken != null || state.isInputLocked || state.isSolved || state.isSolutionRevealed) {
+        if (moveCheckClockHeld || explanationReviewToken != null || state.isInputLocked || state.isSolved || state.isSolutionRevealed) {
             return
         }
         if (state.board.sideToMove != state.playerSide) return
@@ -1443,7 +1456,7 @@ class TrainingViewModel(
             return
         }
 
-        val now = System.currentTimeMillis()
+        val now = clock()
         val previousThinkMs = firstMoveThinkTimeMs
         val previousPlyTurnStartedAt = plyTurnStartedAt
         val previousPlyThinkMs = currentPlyThinkTimeMs
@@ -1451,6 +1464,8 @@ class TrainingViewModel(
             firstMoveThinkTimeMs = (now - startTime).coerceAtLeast(0L)
         }
         currentPlyThinkTimeMs = (now - plyTurnStartedAt).coerceAtLeast(0L)
+        moveCheckClockHeld = true
+        if (pauseStartedAt == null) pauseStartedAt = now
 
         positionBeforePlayerMove = state.board.fen
         lastMoveBeforePlayerMove = state.lastMove
@@ -1492,8 +1507,7 @@ class TrainingViewModel(
                     move = move,
                     previousThinkMs = previousThinkMs,
                     previousPlyTurnStartedAt = previousPlyTurnStartedAt,
-                    previousPlyThinkMs = previousPlyThinkMs,
-                    startedAt = now
+                    previousPlyThinkMs = previousPlyThinkMs
                 )
             )
         }
@@ -1521,7 +1535,7 @@ class TrainingViewModel(
         unlockInput: Boolean = false
     ) {
         val latest = _uiState.value
-        val stillPaused = latest.isPaused || pauseStartedAt != null
+        val stillPaused = latest.isPaused
         val sound = when {
             newBoard.isKingAttacked -> TrainingSoundEvent.CHECK
             wasCapture -> TrainingSoundEvent.CAPTURE
@@ -1550,7 +1564,7 @@ class TrainingViewModel(
 
     fun retryMoveCheck() {
         val check = pendingCheck ?: return
-        if (!_uiState.value.checkUnavailable || _uiState.value.isLoading) return
+        if (!_uiState.value.checkUnavailable || _uiState.value.isLoading || _uiState.value.isPaused) return
         _uiState.value = _uiState.value.copy(checkUnavailable = false)
         currentJob?.cancel()
         currentJob = viewModelScope.launch { processUserMove(check) }
@@ -1558,11 +1572,10 @@ class TrainingViewModel(
 
     fun returnFromMoveCheck() {
         val check = pendingCheck ?: return
-        if (!_uiState.value.checkUnavailable || _uiState.value.isLoading) return
+        if (!_uiState.value.checkUnavailable || _uiState.value.isLoading || _uiState.value.isPaused) return
         pendingCheck = null
-        val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
-        startTime += checkElapsed
-        plyTurnStartedAt = check.previousPlyTurnStartedAt + checkElapsed
+        plyTurnStartedAt = check.previousPlyTurnStartedAt
+        finishMoveCheckClock()
         firstMoveThinkTimeMs = check.previousThinkMs
         currentPlyThinkTimeMs = check.previousPlyThinkMs
         // Restore the pre-move board and its hint without replaying an old sound.
@@ -1581,7 +1594,8 @@ class TrainingViewModel(
         if (!isExactExpected) {
             _uiState.value = _uiState.value.copy(
                 isInputLocked = true,
-                feedbackMessage = "Проверяем вариант..."
+                feedbackMessage = if (_uiState.value.isPaused) "Пауза — позиция и подсказки сохранены"
+                    else "Проверяем вариант..."
             )
 
             val defensive = currentExercise?.let { ExerciseMetadata.isDefensiveGoal(it) } == true
@@ -1598,14 +1612,13 @@ class TrainingViewModel(
             if (quality == TrainingMoveQuality.UNAVAILABLE) {
                 pendingCheck = check
                 _uiState.value = _uiState.value.copy(
-                    checkUnavailable = true, feedbackMessage = "Не удалось оценить ход. Ошибка не засчитана."
+                    checkUnavailable = true,
+                    feedbackMessage = if (_uiState.value.isPaused) "Пауза — позиция и подсказки сохранены"
+                        else "Не удалось оценить ход. Ошибка не засчитана."
                 )
                 return
             }
             pendingCheck = null
-            val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
-            startTime += checkElapsed
-            plyTurnStartedAt += checkElapsed
             recordedMoves.add(userUci)
             if (quality == TrainingMoveQuality.BEST || quality == TrainingMoveQuality.EXCELLENT) {
                 val remainingPlies = (targetSequence.size - currentMoveIndex - 1).coerceAtLeast(0)
@@ -1629,6 +1642,7 @@ class TrainingViewModel(
                         val applied = oppUci != null && makeOpponentMove(oppUci)
                         if (!applied) {
                             if (_uiState.value.board.isMated) {
+                                finishMoveCheckClock()
                                 handleSuccess("Мат! Задача решена!")
                             } else {
                                 rollbackCorruptedOpponentStep(check, moveIndexBeforeCheck, previousSequence)
@@ -1636,6 +1650,7 @@ class TrainingViewModel(
                             return
                         }
                         currentMoveIndex++
+                        finishMoveCheckClock()
 
                         if (currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
                             handleSuccess("Отличный альтернативный ход!")
@@ -1652,9 +1667,11 @@ class TrainingViewModel(
                     }
                 }
 
+                finishMoveCheckClock()
                 handleSuccess("Отличный альтернативный ход!")
                 return
             } else {
+                finishMoveCheckClock()
                 handleMistakeComprehensive(fenBefore, move)
                 return
             }
@@ -1670,6 +1687,7 @@ class TrainingViewModel(
             val applied = opponentMoveUci != null && makeOpponentMove(opponentMoveUci)
             if (!applied) {
                 if (_uiState.value.board.isMated) {
+                    finishMoveCheckClock()
                     handleSuccess("Мат! Задача решена!")
                 } else {
                     rollbackCorruptedOpponentStep(check, moveIndexBeforeCheck, previousSequence = null)
@@ -1677,6 +1695,7 @@ class TrainingViewModel(
                 return
             }
             currentMoveIndex++
+            finishMoveCheckClock()
 
             if (currentMoveIndex >= targetSequence.size || _uiState.value.board.isMated) {
                 handleSuccess("Комбинация завершена!")
@@ -1689,6 +1708,7 @@ class TrainingViewModel(
                 )
             }
         } else {
+            finishMoveCheckClock()
             val message = if (_uiState.value.board.isMated) {
                 "Мат! Задача решена!"
             } else {
@@ -1712,15 +1732,14 @@ class TrainingViewModel(
         }
         currentMoveIndex = previousMoveIndex
         pendingCheck = null
-        val checkElapsed = (System.currentTimeMillis() - check.startedAt).coerceAtLeast(0L)
-        startTime += checkElapsed
-        plyTurnStartedAt = check.previousPlyTurnStartedAt + checkElapsed
+        plyTurnStartedAt = check.previousPlyTurnStartedAt
+        finishMoveCheckClock()
         firstMoveThinkTimeMs = check.previousThinkMs
         currentPlyThinkTimeMs = check.previousPlyThinkMs
         positionBeforePlayerMove = check.before.board.fen
         lastMoveBeforePlayerMove = check.before.lastMove
         val latest = _uiState.value
-        val pausedNow = latest.isPaused || pauseStartedAt != null
+        val pausedNow = latest.isPaused
         _uiState.value = check.before.copy(
             isPaused = pausedNow,
             isInputLocked = pausedNow,
@@ -1783,7 +1802,7 @@ class TrainingViewModel(
             wasCapture = wasCapture,
             unlockInput = true
         )
-        plyTurnStartedAt = pauseStartedAt ?: System.currentTimeMillis()
+        plyTurnStartedAt = pauseStartedAt ?: clock()
         currentPlyThinkTimeMs = null
         return true
     }
@@ -2089,7 +2108,7 @@ class TrainingViewModel(
             showBetterMoveHint = if (keepAnalysis) prev.showBetterMoveHint else false,
             feedbackMessage = if (stillPaused) "Пауза — позиция и подсказки сохранены" else prompt
         )
-        plyTurnStartedAt = pauseStartedAt ?: System.currentTimeMillis()
+        plyTurnStartedAt = pauseStartedAt ?: clock()
         currentPlyThinkTimeMs = null
     }
 
@@ -2747,6 +2766,7 @@ class TrainingViewModel(
     override fun onCleared() {
         super.onCleared()
         explanationReviewToken = null
+        moveCheckClockHeld = false
         pauseStartedAt = null
         currentJob?.cancel()
         generationJob?.cancel()

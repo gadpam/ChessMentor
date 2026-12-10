@@ -1494,20 +1494,7 @@ internal fun BottomControlPanel(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (uiState.checkUnavailable) {
-                Button(
-                    onClick = onRetryCheck,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) { Text("Повторить проверку") }
-                TextButton(
-                    onClick = onReturnFromCheck,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) { Text("Вернуться к позиции") }
-            } else if (uiState.isPaused && !isFinished) {
+            if (uiState.isPaused && !isFinished) {
                 Button(
                     onClick = onResumeTraining,
                     modifier = Modifier
@@ -1523,6 +1510,19 @@ internal fun BottomControlPanel(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            } else if (uiState.checkUnavailable) {
+                Button(
+                    onClick = onRetryCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Повторить проверку") }
+                TextButton(
+                    onClick = onReturnFromCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Вернуться к позиции") }
             } else if (isFinished) {
                 if (uiState.isFreeAnalysisMode) {
                     FlowRow(
