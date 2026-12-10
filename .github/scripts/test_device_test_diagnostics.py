@@ -42,12 +42,15 @@ class DeviceDiagnosticsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'log.txt'
             path.write_text('nativeloader: libc.so linker ok\n'
+                            'ActivityManager: Process com.android.settings (pid 12) has died: cch+75\n'
                             'Fatal signal 11 in system_server\n'
+                            'ActivityManager: Process com.example.chessmentor (pid 34) has died\n'
                             'FATAL EXCEPTION: worker\n'
                             'Test run failed: process crashed\n', encoding='utf-8')
             crash = log_diagnostics(path, LOGCAT_CRASH, 'RuntimeCrash')
-            self.assertEqual(2, len(crash))
+            self.assertEqual(3, len(crash))
             self.assertIn('system_server', crash[0])
+            self.assertIn('com.example.chessmentor', crash[1])
             self.assertEqual(1, len(log_diagnostics(path, GRADLE_FAILURE, 'InstrumentationFailure')))
             self.assertLess(len(annotation('Test', 'x' * 3000)), 2000)
 

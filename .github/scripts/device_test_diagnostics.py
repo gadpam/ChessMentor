@@ -46,7 +46,7 @@ def report_diagnostics(directory: Path) -> list[str]:
 
 
 # Avoid broad words like "libc" or "linker" which include ordinary loader chatter.
-LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process .* has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*crash', re.I)
+LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*crash', re.I)
 GRADLE_FAILURE = re.compile(r'INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS: (?:stack|shortMsg|longMsg)|TestRunner.*(?:failed|error|crash)|Process crashed|Process .* crashed|Test run failed|Test failed to run|Unable to find instrumentation|device .*offline', re.I)
 
 
