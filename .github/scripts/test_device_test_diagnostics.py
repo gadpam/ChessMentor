@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from device_test_diagnostics import (
-    GRADLE_FAILURE, LOGCAT_CRASH, annotation, log_diagnostics, report_diagnostics,
+    GRADLE_FAILURE, LOGCAT_CRASH, annotation, gradle_failure_context, log_diagnostics, report_diagnostics,
 )
 
 
@@ -43,6 +43,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             path = Path(tmp) / 'log.txt'
             path.write_text('nativeloader: libc.so linker ok\n'
                             'ActivityManager: Process com.android.settings (pid 12) has died: cch+75\n'
+                            "init: Created socket '/dev/socket/tombstoned_crash'\n"
                             'Fatal signal 11 in system_server\n'
                             'ActivityManager: Process com.example.chessmentor (pid 34) has died\n'
                             'FATAL EXCEPTION: worker\n'
@@ -53,6 +54,18 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertIn('com.example.chessmentor', crash[1])
             self.assertEqual(1, len(log_diagnostics(path, GRADLE_FAILURE, 'InstrumentationFailure')))
             self.assertLess(len(annotation('Test', 'x' * 3000)), 2000)
+
+    def test_gradle_failure_context_includes_reason_not_stack_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'device-test.log'
+            path.write_text('FAILURE: Build failed with an exception.\n\n'
+                            '* What went wrong:\nExecution failed for task test.\n'
+                            '> adb failed: device offline\n\n* Try:\nRun with --info\n', encoding='utf-8')
+            context = gradle_failure_context(path)
+            self.assertEqual(1, len(context))
+            self.assertIn('adb failed: device offline', context[0])
+            self.assertNotIn('Run with --info', context[0])
+            self.assertEqual([], gradle_failure_context(Path(tmp) / 'missing'))
 
     def test_shell_keeps_gradle_failure_and_emits_diagnostics(self):
         scripts = Path(__file__).resolve().parent

@@ -46,7 +46,7 @@ def report_diagnostics(directory: Path) -> list[str]:
 
 
 # Avoid broad words like "libc" or "linker" which include ordinary loader chatter.
-LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*crash', re.I)
+LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*received crash request', re.I)
 GRADLE_FAILURE = re.compile(r'INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS: (?:stack|shortMsg|longMsg)|TestRunner.*(?:failed|error|crash)|Process crashed|Process .* crashed|Test run failed|Test failed to run|Unable to find instrumentation|device .*offline', re.I)
 
 
@@ -63,6 +63,27 @@ def log_diagnostics(path: Path, pattern: re.Pattern[str], title: str, limit: int
     return [annotation(title, line) for line in matches[-limit:]]
 
 
+def gradle_failure_context(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return [annotation('DeviceGradleFailure', f'Cannot read {path}: {exc}')]
+    starts = [i for i, line in enumerate(lines) if line.strip() == '* What went wrong:']
+    result = []
+    for start in starts[-3:]:
+        excerpt = []
+        for line in lines[start + 1:start + 13]:
+            if line.startswith('* Try:') or line.startswith('* Exception is:'):
+                break
+            if line.strip():
+                excerpt.append(line.strip())
+        if excerpt:
+            result.append(annotation('DeviceGradleFailure', '\n'.join(excerpt)))
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--reports', type=Path, required=True)
@@ -70,6 +91,7 @@ def main() -> None:
     parser.add_argument('--logcat', type=Path, required=True)
     args = parser.parse_args()
     for line in (report_diagnostics(args.reports)
+                 + gradle_failure_context(args.gradle_log)
                  + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure')
                  + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')):
         print(line)
