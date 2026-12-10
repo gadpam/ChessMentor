@@ -113,6 +113,7 @@ fun GamesListScreen(
     val games = gameViewModel.userGames.toList()
     val message by gameViewModel.message
     val isLoadingLibrary by gameViewModel.isLoadingLibrary
+    val isImporting by gameViewModel.isImporting
     val libraryRefreshError by gameViewModel.libraryRefreshError
     val pendingLibraryRefresh by gameViewModel.pendingLibraryRefresh
     val isAnalyzing by gameViewModel.isAnalyzing
@@ -325,7 +326,7 @@ fun GamesListScreen(
                         )
                         FilledTonalButton(
                             onClick = { gameViewModel.refreshLibrary() },
-                            enabled = !isLoadingLibrary,
+                            enabled = !isLoadingLibrary && !isImporting,
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Обновить список")
