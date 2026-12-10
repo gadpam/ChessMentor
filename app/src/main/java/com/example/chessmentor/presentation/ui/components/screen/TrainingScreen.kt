@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,8 +89,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -103,12 +106,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.chessmentor.R
 import com.example.chessmentor.di.AppContainer
+import com.example.chessmentor.domain.analysis.MistakeCategory
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.training.SessionSummary
+import com.example.chessmentor.domain.training.SolutionReviewStep
 import com.example.chessmentor.domain.training.TrainingMode
+import com.example.chessmentor.domain.training.verifiedMateResponseReview
 import com.example.chessmentor.domain.util.ChessMoveUtils
+import com.example.chessmentor.presentation.ui.components.BoardTheme
 import com.example.chessmentor.presentation.ui.components.BoardThemes
 import com.example.chessmentor.presentation.ui.components.ChessBoard
+import com.example.chessmentor.presentation.ui.components.describeReadOnlyPosition
 import com.example.chessmentor.presentation.ui.components.BrandEmptyState
 import com.example.chessmentor.presentation.ui.components.ListSkeleton
 import com.example.chessmentor.presentation.ui.components.SoundManager
@@ -122,6 +130,7 @@ import com.example.chessmentor.presentation.viewmodel.TrainingUiState
 import com.example.chessmentor.presentation.viewmodel.TrainingViewModel
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
+import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 
@@ -593,7 +602,12 @@ fun TrainingScreen(
                                         SmartSessionProgressBar(uiState = uiState)
                                     }
                                     ExerciseMetaStrip(uiState = uiState)
-                                    UnifiedFeedbackPanel(uiState = uiState)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -617,7 +631,12 @@ fun TrainingScreen(
                                         .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    UnifiedFeedbackPanel(uiState = uiState)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -645,7 +664,12 @@ fun TrainingScreen(
                                         .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    UnifiedFeedbackPanel(uiState = uiState)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -1104,7 +1128,12 @@ private fun ExerciseMetaStrip(uiState: TrainingUiState) {
 
 
 @Composable
-internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
+internal fun UnifiedFeedbackPanel(
+    uiState: TrainingUiState,
+    boardTheme: BoardTheme = BoardThemes.Classic,
+    onReviewStart: (TrainingUiState) -> Long? = { null },
+    onReviewEnd: (Long) -> Unit = {}
+) {
     val analysis = uiState.currentMistakeAnalysis
     val isFinished = uiState.isSolved || uiState.isSolutionRevealed
     val isErrorNow = !isFinished &&
@@ -1122,14 +1151,47 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
     } else {
         uiState.feedbackMessage ?: uiState.exerciseSubtitle ?: if (isErrorNow) "Неверный ход" else null
     }
+    // The response starts after the user's rejected move; the alternative best
+    // line is deliberately not disclosed by opening ordinary explanation details.
+    val responseCandidate = analysis?.verifiedMateResponse?.takeIf {
+        analysis?.category == MistakeCategory.MATE_THREAT && uiState.hasActiveExercise &&
+            !uiState.checkUnavailable && !uiState.isLoading && !uiState.isPaused &&
+            !isFinished && !uiState.isFreeAnalysisMode
+    }
+    var showDetails by remember(analysis, isFinished, uiState.hasActiveExercise, uiState.isLoading, uiState.checkUnavailable, uiState.isPaused) {
+        mutableStateOf(false)
+    }
+    // Validate before displaying either the text or a board; a truncated review
+    // must not be presented as the complete verified variation.
+    val reviewSteps = remember(responseCandidate, showDetails) {
+        if (showDetails) responseCandidate?.let(::verifiedMateResponseReview).orEmpty() else emptyList()
+    }
+    val mateResponse = responseCandidate?.takeIf { reviewSteps.isNotEmpty() }
     val details = listOfNotNull(
         mainText,
         motifNow?.let { "Мотив: $it" },
+        mateResponse?.let {
+            "После вашего хода ${it.attemptedMoveSan}: один проверенный вариант, не доказательство форсированного мата:\n${it.numberedSan}"
+        },
         uiState.postSolveExplanation.takeIf { isFinished && !uiState.isFreeAnalysisMode },
         uiState.solutionSanLine.takeIf { isFinished && !uiState.isFreeAnalysisMode },
         uiState.nextReviewNote.takeIf { isFinished && !uiState.isFreeAnalysisMode }
     ).filter { it.isNotBlank() }
     if (details.isEmpty()) return
+
+    // One lease covers both the details dialog and its separate read-only board.
+    // The timer is not suspended for finished positions or while a move is being checked.
+    val suspendClock = showDetails && uiState.hasActiveExercise && !isFinished &&
+        !uiState.isLoading && !uiState.isPaused && !uiState.isInputLocked &&
+        !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment && !uiState.checkUnavailable
+    val currentReviewStart by rememberUpdatedState(onReviewStart)
+    val currentReviewEnd by rememberUpdatedState(onReviewEnd)
+    if (suspendClock) {
+        DisposableEffect(uiState) {
+            val token = currentReviewStart(uiState)
+            onDispose { if (token != null) currentReviewEnd(token) }
+        }
+    }
 
     val headline = details.first().substringBefore('\n')
     val containerColor = when {
@@ -1137,8 +1199,7 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         isFinished -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    var showDetails by remember { mutableStateOf(false) }
-    val hasMoreDetails = details.size > 1 || (uiState.feedbackMessage?.contains('\n') == true)
+    val hasMoreDetails = details.size > 1 || responseCandidate != null || (uiState.feedbackMessage?.contains('\n') == true)
     Surface(
         onClick = { showDetails = true },
         modifier = Modifier.fillMaxWidth(),
@@ -1167,51 +1228,136 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         }
     }
     if (showDetails) {
+        val canReview = reviewSteps.isNotEmpty() && !uiState.isInputLocked && !uiState.isAnimatingPunishment
+        var showMateReview by remember(mateResponse, uiState.isInputLocked, uiState.isAnimatingPunishment) {
+            mutableStateOf(false)
+        }
         Dialog(onDismissRequest = { showDetails = false }) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (showMateReview && canReview) {
+                VerifiedMateResponseBoard(
+                    steps = reviewSteps,
+                    boardTheme = boardTheme,
+                    flipped = uiState.playerSide == Side.BLACK,
+                    onBackToExplanation = { showMateReview = false },
+                    onClose = { showDetails = false }
+                )
+            } else {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
                 ) {
-                    Text(
-                        text = "Пояснение к задаче",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = details.joinToString("\n\n"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
+                            text = "Пояснение к задаче",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                    }
-                    Button(
-                        onClick = { showDetails = false },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("К доске")
+                        Column(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = details.joinToString("\n\n"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (canReview) {
+                                OutlinedButton(
+                                    onClick = { showMateReview = true },
+                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Посмотреть вариант на доске")
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { showDetails = false },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("К доске")
+                        }
                     }
                 }
+            }
+        }
+    }
+
+}
+
+/** Read-only review on a separate board. It never writes to the training ViewModel. */
+@Composable
+private fun VerifiedMateResponseBoard(
+    steps: List<SolutionReviewStep>,
+    boardTheme: BoardTheme,
+    flipped: Boolean,
+    onBackToExplanation: () -> Unit,
+    onClose: () -> Unit
+) {
+    var index by remember(steps) { mutableStateOf(0) }
+    val step = steps[index]
+    val board = remember(step.fen) { Board().apply { loadFromFen(step.fen) } }
+    val boardDescription = remember(step.fen) { describeReadOnlyPosition(board) }
+    val lastMove = step.lastMoveUci?.let(ChessMoveUtils::parseUciSquares)
+    val label = "Шаг $index из ${steps.lastIndex}: ${step.moveLabel}"
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Проверенный вариант", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Один вариант после вашего хода, не доказательство форсированного мата.", style = MaterialTheme.typography.bodySmall)
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    ChessBoard(
+                        board = board,
+                        lastMove = lastMove,
+                        animateMove = false,
+                        onSquareClick = null,
+                        flipped = flipped,
+                        theme = boardTheme,
+                        modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(1f)
+                            .semantics { contentDescription = "Доска проверенного варианта. $label. $boardDescription" }
+                    )
+                }
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    IconButton(onClick = { index = 0 }, enabled = index > 0, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.FirstPage, contentDescription = "В начало варианта")
+                    }
+                    IconButton(onClick = { index-- }, enabled = index > 0, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Назад по варианту")
+                    }
+                    IconButton(onClick = { index++ }, enabled = index < steps.lastIndex, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Вперёд по варианту")
+                    }
+                    IconButton(onClick = { index = steps.lastIndex }, enabled = index < steps.lastIndex, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.LastPage, contentDescription = "В конец варианта")
+                    }
+                }
+                OutlinedButton(onClick = onBackToExplanation, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("К пояснению")
+                }
+            }
+            Button(onClick = onClose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("К доске")
             }
         }
     }
@@ -1348,20 +1494,7 @@ internal fun BottomControlPanel(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (uiState.checkUnavailable) {
-                Button(
-                    onClick = onRetryCheck,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) { Text("Повторить проверку") }
-                TextButton(
-                    onClick = onReturnFromCheck,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) { Text("Вернуться к позиции") }
-            } else if (uiState.isPaused && !isFinished) {
+            if (uiState.isPaused && !isFinished) {
                 Button(
                     onClick = onResumeTraining,
                     modifier = Modifier
@@ -1377,6 +1510,19 @@ internal fun BottomControlPanel(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            } else if (uiState.checkUnavailable) {
+                Button(
+                    onClick = onRetryCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Повторить проверку") }
+                TextButton(
+                    onClick = onReturnFromCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) { Text("Вернуться к позиции") }
             } else if (isFinished) {
                 if (uiState.isFreeAnalysisMode) {
                     FlowRow(

@@ -93,15 +93,49 @@ bool StockfishBridge::init(const std::string& netPath) {
     engine_->set_on_start([]() {});
     engine_->set_on_iter([](const Stockfish::Engine::InfoIter&) {});
     engine_->set_on_update_full([this](const Stockfish::Engine::InfoFull& info) {
-        if (info.multiPV != 1)
-            return;
         bool ok    = false;
         int  score = parseScore(Stockfish::UCIEngine::format_score(info.score), &ok);
-        if (!ok)
+        if (!ok || info.multiPV == 0)
             return;
-        last_.hasScore = true;
-        last_.score    = score;
-        last_.pv       = std::string(info.pv);
+
+        // Keep each candidate set from one iteration only. If callback order ever
+        // delivers an older depth late, it must not overwrite the current snapshot.
+        if (info.depth < last_.linesDepth)
+            return;
+        if (info.depth > last_.linesDepth) {
+            last_.linesDepth = info.depth;
+            last_.lines.clear();
+        }
+
+        const auto index = static_cast<std::size_t>(info.multiPV - 1);
+        if (index >= last_.lines.size())
+            last_.lines.resize(index + 1);
+
+        AnalysisLine& line = last_.lines[index];
+        line.ok            = true;
+        line.score         = score;
+        line.depth         = info.depth;
+        line.pv            = std::string(info.pv);
+        line.bound         = std::string(info.bound);
+        std::istringstream pvStream(line.pv);
+        pvStream >> line.bestMove;
+
+        if (!info.wdl.empty()) {
+            std::istringstream wdlStream{std::string(info.wdl)};
+            int win = -1, draw = -1, loss = -1;
+            if (wdlStream >> win >> draw >> loss && win >= 0 && win <= 1000 && draw >= 0
+                && draw <= 1000 && loss >= 0 && loss <= 1000 && win + draw + loss == 1000) {
+                line.wdlWin = win;
+                line.wdlDraw = draw;
+                line.wdlLoss = loss;
+            }
+        }
+
+        if (info.multiPV == 1) {
+            last_.hasScore = true;
+            last_.score    = score;
+            last_.pv       = line.pv;
+        }
     });
 
     engine_->set_on_update_no_moves([this](const Stockfish::Engine::InfoShort& info) {
@@ -144,7 +178,8 @@ void StockfishBridge::setOption(const std::string& name, const std::string& valu
     engine_->get_options().setoption(is);
 }
 
-bool StockfishBridge::search(const std::string& fen, int depth, SearchResult& out) {
+bool StockfishBridge::search(const std::string& fen, int depth, SearchResult& out, int multiPv,
+                             bool showWdl) {
     std::lock_guard<std::mutex> lock(opMutex_);
     if (!engine_)
         return false;
@@ -155,6 +190,13 @@ bool StockfishBridge::search(const std::string& fen, int depth, SearchResult& ou
 
     if (engine_->set_position(fen, {}).has_value())
         return false;
+
+    const int requestedMultiPv = std::clamp(multiPv, 1, 5);
+    std::istringstream multiPvOption("name MultiPV value " + std::to_string(requestedMultiPv));
+    engine_->get_options().setoption(multiPvOption);
+    std::istringstream wdlOption(
+      std::string("name UCI_ShowWDL value ") + (showWdl ? "true" : "false"));
+    engine_->get_options().setoption(wdlOption);
 
     Stockfish::Search::LimitsType limits;
     limits.startTime = Stockfish::now();
@@ -168,6 +210,13 @@ bool StockfishBridge::search(const std::string& fen, int depth, SearchResult& ou
     }
 
     engine_->wait_for_search_finished();
+
+    // Do not leak a caller's analysis mode into later app searches.
+    std::istringstream resetMultiPv("name MultiPV value 1");
+    engine_->get_options().setoption(resetMultiPv);
+    std::istringstream resetWdl("name UCI_ShowWDL value false");
+    engine_->get_options().setoption(resetWdl);
+
     if (stopRequested_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -208,7 +257,30 @@ StockfishBridge::AnalysisLine StockfishBridge::bestLine(const std::string& fen, 
     line.score              = result.score;
     line.pv                 = hasLegalMove ? (result.pv.empty() ? result.bestMove : result.pv)
                                            : std::string{};
+    if (!result.lines.empty()) {
+        const AnalysisLine& reported = result.lines.front();
+        line.depth = reported.depth;
+        line.bound = reported.bound;
+        line.wdlWin = reported.wdlWin;
+        line.wdlDraw = reported.wdlDraw;
+        line.wdlLoss = reported.wdlLoss;
+    }
     return line;
+}
+
+std::vector<StockfishBridge::AnalysisLine> StockfishBridge::multiLines(
+    const std::string& fen, int depth, int count) {
+    SearchResult result;
+    if (!search(fen, depth, result, count, true))
+        return {};
+
+    std::vector<AnalysisLine> lines;
+    lines.reserve(result.lines.size());
+    for (const AnalysisLine& line : result.lines) {
+        if (line.ok && !line.bestMove.empty())
+            lines.push_back(line);
+    }
+    return lines;
 }
 
 void StockfishBridge::stop() {

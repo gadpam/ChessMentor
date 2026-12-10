@@ -389,8 +389,10 @@ class AnalyzeGameUseCase(
 
         // Один поиск Stockfish на каждую позицию даёт и оценку, и лучшую линию для следующего полухода
         var pendingLine = chessEngine.getBestMoveWithLine(board.fen, depthLimit = analysisDepth)
+            ?.takeIf { it.isUnboundedAtDepth(analysisDepth) }
             ?: throw EngineAnalysisException(
-                "Движок не вернул оценку стартовой позиции. Проверьте движок и повторите разбор."
+                "Движок не вернул полную оценку стартовой позиции на требуемой глубине. " +
+                    "Проверьте движок и повторите разбор."
             )
         val initialEvalWhite = toWhitePerspective(pendingLine.score, board.sideToMove)
         evaluations.add(initialEvalWhite)
@@ -457,6 +459,7 @@ class AnalyzeGameUseCase(
                         principalVariation = emptyList()
                     )
                     else -> chessEngine.getBestMoveWithLine(fenAfter, depthLimit = analysisDepth)
+                        ?.takeIf { it.isUnboundedAtDepth(analysisDepth) }
                 }
 
                 // Терминальные позиции обработаны выше, поэтому здесь отсутствие линии
@@ -517,7 +520,8 @@ class AnalyzeGameUseCase(
                             boardBefore = boardSnapshotBefore,
                             playerMove = move,
                             bestMoveLine = beforeLine,
-                            punishmentLine = afterLine
+                            punishmentLine = afterLine,
+                            requiredDepth = analysisDepth
                         )
                     }.getOrNull()?.also { semanticByMoveIndex[index] = it }
                 } else {
@@ -728,7 +732,7 @@ class AnalyzeGameUseCase(
                 }
                 val mateSuffix = if (ChessEngine.isMateScore(moverAfter) && moverAfter > 0) {
                     val m = abs(ChessEngine.getMateInMoves(moverAfter))
-                    if (m == 0) " Мат на доске!" else " Ведёт к мату в $m ${pluralMoves(m)}!"
+                    if (m == 0) " Мат на доске!" else " По оценке движка возможен мат в $m ${pluralMoves(m)}."
                 } else {
                     ""
                 }
@@ -742,7 +746,7 @@ class AnalyzeGameUseCase(
                     GameMoveClassifier.GreatMoveReason.FOUND_FORCED_MATE -> {
                         val m = abs(ChessEngine.getMateInMoves(moverAfter))
                         if (m > 0) {
-                            "Отличный ход! Находит форсированный мат в $m ${pluralMoves(m)}."
+                            "Отличный ход! Движок оценивает позицию как мат в $m ${pluralMoves(m)}."
                         } else {
                             "Отличный ход с матовой атакой!"
                         }
@@ -756,7 +760,7 @@ class AnalyzeGameUseCase(
             MoveQuality.BEST_MOVE -> {
                 if (ChessEngine.isMateScore(moverAfter) && moverAfter > 0) {
                     val m = abs(ChessEngine.getMateInMoves(moverAfter))
-                    if (m == 0) "Мат!" else "Точный ход к мату в $m ${pluralMoves(m)}."
+                    if (m == 0) "Мат!" else "По оценке движка это сильный ход с матом в $m ${pluralMoves(m)}."
                 } else {
                     "Сильнейший ход по оценке движка."
                 }
@@ -821,14 +825,6 @@ class AnalyzeGameUseCase(
                 } else {
                     "Позиционная ошибка: соперник получает устойчивый перевес."
                 }
-            } else if (
-                classification.quality == MoveQuality.INACCURACY &&
-                beforeLine?.mateIn != null &&
-                beforeLine.mateIn > 0 &&
-                classification.winAfter >= 84.0
-            ) {
-                val m = beforeLine.mateIn
-                "Был форсированный мат в $m ${pluralMoves(m)}, но позиция остаётся легко выигранной."
             } else {
                 semanticText
             }

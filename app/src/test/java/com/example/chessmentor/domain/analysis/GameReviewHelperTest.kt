@@ -624,6 +624,10 @@ class GameReviewHelperTest {
         assertTrue(GameReviewHelper.areEngineScoresEquivalent(winMate2, winMate1))
         assertFalse(GameReviewHelper.areEngineScoresEquivalent(winMate2, winMate4))
         assertFalse(GameReviewHelper.areEngineScoresEquivalent(winMate2, 950))
+        assertTrue(GameReviewHelper.isPracticalWinAlternative(winMate2, 700))
+        assertFalse(GameReviewHelper.isPracticalWinAlternative(winMate2, 699))
+        assertFalse(GameReviewHelper.isPracticalWinAlternative(800, 700))
+        assertFalse(GameReviewHelper.isPracticalWinAlternative(winMate2, -700))
         assertTrue(GameReviewHelper.areEngineScoresEquivalent(800, winMate4))
 
         assertFalse(GameReviewHelper.areEngineScoresEquivalent(-120, loseMate4))

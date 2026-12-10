@@ -1,6 +1,9 @@
 package com.example.chessmentor.domain.training
 
 import com.example.chessmentor.data.engine.ChessEngine
+import com.example.chessmentor.domain.analysis.claimsMate
+import com.example.chessmentor.domain.analysis.isLegalCompletedPv
+import com.example.chessmentor.domain.analysis.verifyMateLine
 import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
@@ -14,9 +17,12 @@ internal suspend fun verifyTrainingMove(
     engine: ChessEngine, fen: String, userMove: Move, isDefensive: Boolean
 ): TrainingMoveQuality {
     return try {
-        val userBoard = Board()
-        userBoard.loadFromFen(fen)
-        if (!userBoard.doMove(userMove)) return TrainingMoveQuality.MISTAKE
+        val root = Board().apply { loadFromFen(fen) }
+        if (root.isMated || root.isStaleMate || root.isDraw ||
+            !ChessMoveUtils.isStrictlyLegal(root, userMove)
+        ) return TrainingMoveQuality.UNAVAILABLE
+        val userBoard = Board().apply { loadFromFen(fen) }
+        if (!userBoard.doMove(userMove)) return TrainingMoveQuality.UNAVAILABLE
 
         if (userBoard.isMated) {
             return TrainingMoveQuality.BEST
@@ -25,7 +31,7 @@ internal suspend fun verifyTrainingMove(
         if (!engine.init()) return TrainingMoveQuality.UNAVAILABLE
 
         val bestLine = engine.getBestMoveWithLine(fen, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
-            ?.takeIf { it.bestMove.isNotBlank() }
+            ?.takeIf { isLegalCompletedPv(root, it, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) }
             ?: return TrainingMoveQuality.UNAVAILABLE
 
         val userUci = ChessMoveUtils.moveToUci(move = userMove)
@@ -33,12 +39,21 @@ internal suspend fun verifyTrainingMove(
             return TrainingMoveQuality.BEST
         }
 
+        // Never turn an incomplete mate claim into a penalized move verdict.
+        if (bestLine.claimsMate() &&
+            verifyMateLine(root, bestLine, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) == null
+        ) return TrainingMoveQuality.UNAVAILABLE
+
         val opponentEvalAfterUser = if (userBoard.isStaleMate || userBoard.isDraw) {
             0
         } else {
-            engine.getBestMoveWithLine(userBoard.fen, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
-                ?.takeIf { it.bestMove.isNotBlank() }?.score
+            val afterLine = engine.getBestMoveWithLine(userBoard.fen, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
+                ?.takeIf { isLegalCompletedPv(userBoard, it, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) }
                 ?: return TrainingMoveQuality.UNAVAILABLE
+            if (afterLine.claimsMate() &&
+                verifyMateLine(userBoard, afterLine, EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH) == null
+            ) return TrainingMoveQuality.UNAVAILABLE
+            afterLine.score
         }
         val playerEvalAfterUser = -opponentEvalAfterUser
         val playerEvalBest = bestLine.score

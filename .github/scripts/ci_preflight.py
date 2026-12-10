@@ -38,6 +38,17 @@ def check_workflows(root: Path) -> list[str]:
         if not re.search(r"^permissions:\s*$", text, re.M):
             errors.append(f"{rel}: missing top-level 'permissions:' block")
 
+        if wf.name == "android-ci.yml":
+            digest = re.search(r'^\s*NNUE_SHA256:\s*["\']?([0-9a-fA-F]+)["\']?\s*$', text, re.M)
+            if not digest or len(digest.group(1)) != 64:
+                errors.append(f"{rel}: NNUE_SHA256 must be a full 64-character SHA-256 digest")
+            if "NNUE_SHA256_PREFIX" in text:
+                errors.append(f"{rel}: partial NNUE SHA-256 prefix verification is not permitted")
+            if re.search(r"sdkmanager[^\n]*--licenses[^\n]*\|\|\s*true", text):
+                errors.append(f"{rel}: sdkmanager license acceptance must not mask failures with '|| true'")
+            if "target: google_apis_ps16k" not in text:
+                errors.append(f"{rel}: missing explicit 16 KB page-size emulator target")
+
         if "chmod +x ./gradlew" in text:
             errors.append(f"{rel}: redundant 'chmod +x ./gradlew' step (gradlew should be 100755 in Git)")
 
@@ -353,6 +364,12 @@ def check_git_hygiene_and_scripts(root: Path) -> list[str]:
         proc = subprocess.run(["bash", "-n", str(sh_file)], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             errors.append(f"{sh_file.relative_to(root)}: bash -n failed: {proc.stderr.strip()}")
+
+    device_test_script = root / ".github" / "scripts" / "run-device-tests.sh"
+    if device_test_script.is_file():
+        script_text = device_test_script.read_text(encoding="utf-8")
+        if not all(token in script_text for token in ("REQUIRE_16KB_PAGE_SIZE", "getconf PAGE_SIZE", '"16384"')):
+            errors.append("run-device-tests.sh must verify PAGE_SIZE=16384 when 16 KB runtime validation is required")
 
     gitattributes = root / ".gitattributes"
     if not gitattributes.is_file():

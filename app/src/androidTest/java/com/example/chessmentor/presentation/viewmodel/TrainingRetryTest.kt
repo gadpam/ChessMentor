@@ -15,6 +15,7 @@ import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.entity.TacticalPattern
 import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.entity.User
+import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.CuratedExerciseBank
 import com.example.chessmentor.domain.training.ExerciseMetadata
@@ -23,12 +24,16 @@ import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -37,6 +42,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrainingRetryTest {
+    private fun currentJob(instance: Any, fieldName: String): Job =
+        instance.javaClass.getDeclaredField(fieldName).let { field ->
+            field.isAccessible = true
+            field.get(instance) as Job
+        }
+
     @Test fun sameMoveCanBeRecheckedWithoutPenaltyOrDuplicateAttempt() = runBlocking {
         val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
         val user = container.userRepository.save(User(nickname = "RetryTest", email = "retry${System.nanoTime()}@test.local", passwordHash = "test"))
@@ -51,7 +62,7 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
                 assertEquals(puzzle.fen, fen)
-                return if (++searches < 3) null else AnalysisLine("a2a3", 0, null, listOf("a2a3"))
+                return if (++searches < 3) null else AnalysisLine("a2a3", 0, null, listOf("a2a3"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
             }
         }
         val vm = TrainingViewModel(container, engine)
@@ -84,6 +95,103 @@ class TrainingRetryTest {
             assertEquals(0, AttemptMetadata.extractRetryCount(attempt))
             assertEquals(3, engine.searches)
         } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun incompleteMateVerificationDoesNotPenalizeAndCanBeRetried() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "MateRetry", email = "materetry${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val engine = object : ChessEngine by container.chessEngine {
+            @Volatile var complete = false
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine =
+                if (fen == puzzle.fen) {
+                    AnalysisLine("d1d8", 99900, 1, if (complete) listOf("d1d8") else emptyList(), depth = depthLimit)
+                } else {
+                    AnalysisLine("a7a6", 0, null, listOf("a7a6"), depth = depthLimit)
+                }
+        }
+        val vm = TrainingViewModel(container, engine)
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.A2, Square.A3)) }
+            awaitState { it.checkUnavailable }
+            val unavailable = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertEquals(0, unavailable.sessionStats.failed)
+            assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+            engine.complete = true
+            withContext(Dispatchers.Main) { vm.retryMoveCheck() }
+            awaitState { !it.checkUnavailable && it.sessionStats.failed == 1 }
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun trainingIgnoresLateCheckAfterReloadingSameExercise() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "LateCheck", email = "latecheck${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine by container.chessEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
+                started.complete(Unit)
+                return try {
+                    withContext(NonCancellable) { release.await() }
+                    throw IllegalStateException("late engine failure")
+                } finally {
+                    finished.complete(Unit)
+                }
+            }
+        }
+        val vm = TrainingViewModel(container, engine)
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.A2, Square.A3)) }
+            withTimeout(10_000) { started.await() }
+            val oldCheck = withContext(Dispatchers.Main) { currentJob(vm, "currentJob") }
+            withContext(Dispatchers.Main) { vm.selectMode(TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && it.board.fen == puzzle.fen }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
+            awaitState { it.isSolved }
+            release.complete(Unit)
+            withTimeout(10_000) { finished.await(); oldCheck.join() }
+            val current = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertTrue(current.isSolved)
+            assertFalse(current.checkUnavailable)
+            assertEquals(0, current.sessionStats.failed)
+            assertEquals(Square.D1 to Square.D8, current.lastMove)
+        } finally {
+            release.complete(Unit)
             vm.viewModelScope.cancel()
             repo.deleteBySourceGameId(gid)
             container.gameRepository.deleteById(gid)
@@ -244,7 +352,151 @@ class TrainingRetryTest {
         }
     }
 
-    @Test fun verificationEngineHandlesMistakeFallbackContinuationAndFreeAnalysis() = runBlocking {
+    @Test fun verifiedMateResponseRemainsAvailableAfterTruncatedAnimation() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "MateEvidence", email = "mate_evidence_${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val startFen = Board().fen
+        val badMove = Move(Square.F2, Square.F3)
+        val afterFen = Board().apply { loadFromFen(startFen); check(doMove(badMove)) }.fen
+        val responseMoves = listOf("a7a6", "a2a3", "e7e5", "g2g4", "d8h4")
+        val engine = object : ChessEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
+                startFen -> AnalysisLine("e2e4", 0, null, listOf("e2e4"), depth = depthLimit)
+                afterFen -> AnalysisLine("a7a6", 99700, 3, responseMoves, depth = depthLimit)
+                else -> null
+            }
+            override suspend fun getBestMove(fen: String, depthLimit: Int): String? = null
+            override suspend fun evaluate(fen: String, depthLimit: Int) = 0
+            override suspend fun setOption(name: String, value: String) = Unit
+            override fun stop() = Unit
+            override fun destroy() = Unit
+        }
+        val vm = TrainingViewModel(container, engine)
+        val repo = container.exerciseRepository
+        try {
+            repo.saveExercise(Exercise(
+                fenPosition = startFen,
+                solutionMoves = listOf("e2e4"),
+                tacticalPattern = TacticalPattern.BACK_RANK_MATE,
+                patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                difficultyRating = 45,
+                theme = TacticalTheme.TACTIC,
+                createdFrom = ExerciseSource.MISTAKE,
+                sourceGameId = gid,
+                sourceMoveNumber = 1
+            ))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.hasActiveExercise && !vm.uiState.value.isInputLocked }) delay(20)
+            }
+            assertEquals(null, withContext(Dispatchers.Main) { vm.uiState.value.currentMistakeAnalysis })
+            withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
+            withTimeout(20_000L) {
+                while (withContext(Dispatchers.Main) {
+                    vm.uiState.value.currentMistakeAnalysis?.verifiedMateResponse == null ||
+                        vm.uiState.value.isInputLocked || vm.uiState.value.isAnimatingPunishment
+                }) delay(20)
+            }
+            val state = withContext(Dispatchers.Main) { vm.uiState.value }
+            val evidence = requireNotNull(state.currentMistakeAnalysis?.verifiedMateResponse)
+            assertEquals(startFen, state.board.fen)
+            assertEquals("f3", evidence.attemptedMoveSan)
+            assertEquals(afterFen, evidence.startFen)
+            assertEquals(responseMoves, evidence.movesUci)
+            assertEquals("1... a6 2. a3 e5 3. g4 Qh4#", evidence.numberedSan)
+            assertFalse(state.moveRevealedInExercise)
+            assertEquals(1, state.sessionStats.failed)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun invalidExplanationLinesDoNotCreateAnUnverifiedOpponentResponse() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val startFen = "4r1k1/5pp1/7p/8/Q7/8/4RPPP/4R1K1 w - - 0 1"
+        val move = Move(Square.H2, Square.H3)
+        val afterFen = Board().apply { loadFromFen(startFen); check(doMove(move)) }.fen
+        val depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH
+        val validResponse = AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depth)
+        val cases = listOf(
+            "bound" to validResponse.copy(bound = "lowerbound"),
+            "illegal PV" to validResponse.copy(principalVariation = listOf("e8e2", "a1a8")),
+            "unfinished mate" to validResponse.copy(score = 99900, mateIn = 1)
+        )
+
+        for ((name, badExplanation) in cases) {
+            val user = container.userRepository.save(
+                User(nickname = "Explanation", email = "explain_${System.nanoTime()}@test.local", passwordHash = "test")
+            )
+            val uid = requireNotNull(user.id)
+            val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+            val gid = requireNotNull(game.id)
+            var responseCalls = 0
+            var unverifiedCalls = 0
+            val fake = object : ChessEngine {
+                override suspend fun init() = true
+                override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
+                    startFen -> AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = depthLimit)
+                    afterFen -> if (++responseCalls == 1) validResponse else badExplanation
+                    else -> null
+                }
+                override suspend fun getBestMove(fen: String, depthLimit: Int): String? {
+                    unverifiedCalls++
+                    return "e8e2"
+                }
+                override suspend fun evaluate(fen: String, depthLimit: Int) = 0
+                override suspend fun setOption(name: String, value: String) = Unit
+                override fun stop() = Unit
+                override fun destroy() = Unit
+            }
+            val vm = TrainingViewModel(container, fake)
+            val repo = container.exerciseRepository
+            try {
+                repo.saveExercise(Exercise(
+                    fenPosition = startFen,
+                    solutionMoves = listOf("e2e8", "g8h7", "a4c2"),
+                    tacticalPattern = TacticalPattern.BACK_RANK_MATE,
+                    patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                    difficultyRating = 45,
+                    theme = TacticalTheme.TACTIC,
+                    createdFrom = ExerciseSource.MISTAKE,
+                    sourceGameId = gid,
+                    sourceMoveNumber = 1
+                ))
+                withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+                withTimeout(15_000L) {
+                    while (!withContext(Dispatchers.Main) { vm.uiState.value.hasActiveExercise && !vm.uiState.value.isInputLocked }) delay(20)
+                }
+                withContext(Dispatchers.Main) { vm.onMoveMade(move) }
+                withTimeout(15_000L) {
+                    while (withContext(Dispatchers.Main) { vm.uiState.value.feedbackMessage != "Ход не принят. Объяснение сейчас недоступно." }) delay(20)
+                }
+                val state = withContext(Dispatchers.Main) { vm.uiState.value }
+                assertEquals(name, afterFen, state.board.fen)
+                assertTrue(name, state.arrows.isEmpty())
+                assertEquals(name, null, state.currentMistakeAnalysis)
+                assertEquals(name, 1, state.sessionStats.failed)
+                assertFalse(name, state.checkUnavailable)
+                assertEquals(name, 2, responseCalls)
+                assertEquals(name, 0, unverifiedCalls)
+                assertEquals(name, 1, repo.getAttemptsByUserId(uid).size)
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.deleteBySourceGameId(gid)
+                container.gameRepository.deleteById(gid)
+                container.userRepository.deleteById(uid)
+            }
+        }
+    }
+
+    @Test fun unavailableExplanationDoesNotInventResponseOrUndoVerdictAndContinuationStillWorks() = runBlocking {
         val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
         val user = container.userRepository.save(User(nickname = "VerifyEngine", email = "vengine${System.nanoTime()}@test.local", passwordHash = "test"))
         val uid = requireNotNull(user.id)
@@ -276,16 +528,16 @@ class TrainingRetryTest {
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
                 startFen -> {
                     freeAnalysisCalls++
-                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"))
+                    AnalysisLine("e2e8", 900, null, listOf("e2e8", "g8h7", "a4c2"), depth = depthLimit)
                 }
                 badFen -> {
                     badFenLineCalls++
                     // First call verifies the mistake; returning null on the second routes into fallbackMistakeHandling.
-                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2")) else null
+                    if (badFenLineCalls == 1) AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depthLimit) else null
                 }
                 altFen -> {
                     altContinuationCalls++
-                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"))
+                    AnalysisLine("g8h7", -880, null, listOf("g8h7", "e8e4"), depth = depthLimit)
                 }
                 else -> null
             }
@@ -302,8 +554,22 @@ class TrainingRetryTest {
             override fun destroy() = Unit
         }
         val vm = TrainingViewModel(container, fakeEngine)
-        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
-            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        suspend fun awaitState(stage: String, predicate: (TrainingUiState) -> Boolean) {
+            try {
+                withTimeout(30_000L) {
+                    while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+                }
+            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                val snapshot = withContext(Dispatchers.Main) { vm.uiState.value }
+                throw AssertionError(
+                    "Timed out at '$stage': loading=${snapshot.isLoading}, active=${snapshot.hasActiveExercise}, " +
+                        "locked=${snapshot.isInputLocked}, solved=${snapshot.isSolved}, " +
+                        "punishment=${snapshot.isAnimatingPunishment}, freeAnalysis=${snapshot.isFreeAnalysisMode}, " +
+                        "analyzing=${snapshot.isAnalyzingPosition}, bestMove=${snapshot.analysisBestMoveUci}, " +
+                        "lastMove=${snapshot.lastMove}, fen=${snapshot.board.fen}",
+                    timeout
+                )
+            }
         }
         try {
             repo.saveExercise(
@@ -320,29 +586,43 @@ class TrainingRetryTest {
                 )
             )
             withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
-            awaitState { it.hasActiveExercise && !it.isInputLocked }
+            awaitState("exercise loaded") { it.hasActiveExercise && !it.isInputLocked }
 
-            // 1. Mistake -> handleMistakeComprehensive -> fallbackMistakeHandling via verificationEngine
+            // The move is independently rejected, but the later explanation search is unavailable.
+            // No unverified fallback move should be searched for or shown as an opponent response.
             withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
-            awaitState { it.isAnimatingPunishment }
-            awaitState { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == startFen }
+            awaitState("explanation unavailable") {
+                it.isAnimatingPunishment && it.feedbackMessage == "Ход не принят. Объяснение сейчас недоступно."
+            }
+            val unavailable = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertEquals(badFen, unavailable.board.fen)
+            assertTrue(unavailable.arrows.isEmpty())
+            assertEquals(null, unavailable.currentMistakeAnalysis)
+            assertEquals(1, unavailable.sessionStats.failed)
+            assertFalse(unavailable.checkUnavailable)
+            assertEquals(1, repo.getAttemptsByUserId(uid).size)
+            assertFalse(repo.getAttemptsByUserId(uid).single().solved)
+            awaitState("mistake handling reset") { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == startFen }
+            val reset = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertTrue(reset.feedbackMessage.orEmpty().contains("Объяснение сейчас недоступно"))
+            assertEquals(1, reset.sessionStats.failed)
             assertEquals(2, badFenLineCalls)
-            assertEquals(1, fallbackGetBestMoveCalls)
+            assertEquals(0, fallbackGetBestMoveCalls)
 
             // 2. Alternative move a4e8 -> verifyTrainingMove + fetchEvenContinuationForOpponent via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(altMove) }
-            awaitState { !it.isInputLocked && it.lastMove == (Square.G8 to Square.H7) }
+            awaitState("alternative continuation applied") { !it.isInputLocked && it.lastMove == (Square.G8 to Square.H7) }
             assertTrue(altContinuationCalls >= 2)
 
             // 3. Finish line & trigger free analysis on starting position via verificationEngine
             withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.E8, Square.E4)) }
-            awaitState { it.isSolved }
+            awaitState("alternative line solved") { it.isSolved }
             val callsBeforeFreeAnalysis = freeAnalysisCalls
             withContext(Dispatchers.Main) {
                 vm.onReviewFirst()
                 vm.onToggleFreeAnalysis()
             }
-            awaitState { it.isFreeAnalysisMode && !it.isAnalyzingPosition && it.analysisBestMoveUci == "e2e8" }
+            awaitState("free analysis completed") { it.isFreeAnalysisMode && !it.isAnalyzingPosition && it.analysisBestMoveUci == "e2e8" }
             assertTrue(freeAnalysisCalls > callsBeforeFreeAnalysis)
         } finally {
             vm.viewModelScope.cancel()
@@ -366,7 +646,7 @@ class TrainingRetryTest {
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
                 if (fen == startFen) {
                     extensionCalls++
-                    return AnalysisLine("d2d8", ChessEngine.MATE_VALUE, 2, listOf("d2d8", "a8d8", "d1d8"))
+                    return AnalysisLine("d2d8", ChessEngine.MATE_VALUE, 2, listOf("d2d8", "a8d8", "d1d8"), depth = EngineAnalysisProfile.PUZZLE_GENERATION_DEPTH)
                 }
                 return null
             }
@@ -414,7 +694,8 @@ class TrainingRetryTest {
         val gid = requireNotNull(game.id)
         val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_black_2" }
         val repo = container.exerciseRepository
-        val vm = TrainingViewModel(container)
+        val clock = AtomicLong(1_000L)
+        val vm = TrainingViewModel(container, clock = { clock.get() })
         suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
             while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
         }
@@ -425,13 +706,20 @@ class TrainingRetryTest {
 
             withContext(Dispatchers.Main) {
                 vm.overrideTargetSequenceForTest(listOf("d7d1", "e1e8", "d8d1"))
+                clock.set(11_000L)
                 vm.onMoveMade(Move(Square.D7, Square.D1))
+                clock.set(13_000L); vm.onPauseTraining()
+                clock.set(16_000L); vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                clock.set(21_000L)
             }
             awaitState { !it.isInputLocked && it.board.fen == puzzle.fen && it.feedbackMessage?.contains("Не удалось применить ответ соперника") == true }
 
             val state = withContext(Dispatchers.Main) { vm.uiState.value }
             assertTrue(!state.isSolved)
             assertEquals(puzzle.fen, state.board.fen)
+            assertEquals(11_000L, vm.javaClass.getDeclaredField("startTime").apply { isAccessible = true }.getLong(vm))
+            assertEquals(11_000L, vm.javaClass.getDeclaredField("plyTurnStartedAt").apply { isAccessible = true }.getLong(vm))
             assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
             assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
         } finally {
@@ -563,9 +851,9 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? =
                 if (fen == puzzle.fen) {
-                    AnalysisLine("d1d8", ChessEngine.MATE_VALUE - 100, 1, listOf("d1d8"))
+                    AnalysisLine("d1d8", ChessEngine.MATE_VALUE - 100, 1, listOf("d1d8"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("a7d7", 50, null, emptyList())
+                    AnalysisLine("a7d7", 50, null, listOf("a7d7"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             override suspend fun getBestMove(fen: String, depthLimit: Int): String? = "a7d7"
         }
@@ -650,7 +938,7 @@ class TrainingRetryTest {
         }
     }
 
-    @Test fun boardViewModel_engineFailureDoesNotIncrementAttempts_andRejectsSlowerMateAlternative() = runBlocking {
+    @Test fun boardViewModel_unavailableAndIncompleteMateDoNotIncrementAttempts() = runBlocking {
         val vm = BoardViewModel()
         val pgn = "1. e4 e5 2. Nf3 Nc6 3. a3 Bc5 *"
         val analyzed = AnalyzedMove(
@@ -690,14 +978,42 @@ class TrainingRetryTest {
             override fun stop() = Unit
             override fun destroy() = Unit
         }
+        val shallowEngine = object : ChessEngine by unavailableEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
+                AnalysisLine(
+                    "a7a6",
+                    0,
+                    null,
+                    listOf("a7a6"),
+                    depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH - 1
+                )
+        }
+        val boundedEngine = object : ChessEngine by unavailableEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
+                AnalysisLine(
+                    "a7a6",
+                    0,
+                    null,
+                    listOf("a7a6"),
+                    depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH,
+                    bound = "upperbound"
+                )
+        }
+        val illegalPvEngine = object : ChessEngine by unavailableEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
+                AnalysisLine("a7a4", 0, null, listOf("a7a4"), depth = depthLimit)
+        }
         val slowerMateEngine = object : ChessEngine by unavailableEngine {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine {
-                // Лучший (3. Bb5 -> .../1B2p3/...) оставляет сопернику -М1 (-99900), альтернатива (3. Bc4) оставляет -М2 (-99800)
+                // These mate scores intentionally have truncated PVs: neither is proof of mate.
                 return if (fen.contains("/1B2p3/")) {
-                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 100), -1, listOf("a7a6"))
+                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 100), -1, listOf("a7a6"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 200), -2, listOf("a7a6"))
+                    AnalysisLine("a7a6", -(ChessEngine.MATE_VALUE - 200), -2, listOf("a7a6"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             }
         }
@@ -715,15 +1031,138 @@ class TrainingRetryTest {
             assertFalse(afterUnavailable.isSolved)
             assertTrue(afterUnavailable.feedback.contains("попытка не засчитана"))
 
+            withContext(Dispatchers.Main) { vm.submitRetryMove(Move(Square.F1, Square.C4)) }
+            val withoutEngine = withContext(Dispatchers.Main) { vm.retryState.value!! }
+            assertEquals(0, withoutEngine.attemptsCount)
+            assertTrue(withoutEngine.feedback.contains("попытка не засчитана"))
+
+            for (untrustedEngine in listOf(shallowEngine, boundedEngine, illegalPvEngine)) {
+                withContext(Dispatchers.Main) {
+                    vm.submitRetryMove(Move(Square.F1, Square.C4), engine = untrustedEngine)
+                }
+                awaitIdleRetry()
+                val afterUntrusted = withContext(Dispatchers.Main) { vm.retryState.value!! }
+                assertEquals("Shallow, bounded or illegal PVs must not count as an attempt", 0, afterUntrusted.attemptsCount)
+                assertFalse(afterUntrusted.isSolved)
+            }
+
             withContext(Dispatchers.Main) {
                 vm.submitRetryMove(Move(Square.F1, Square.C4), engine = slowerMateEngine)
             }
             awaitIdleRetry()
             val afterSlowerMate = withContext(Dispatchers.Main) { vm.retryState.value!! }
-            assertEquals(1, afterSlowerMate.attemptsCount)
+            assertEquals("An incomplete mate PV must not count as an attempt", 0, afterSlowerMate.attemptsCount)
             assertFalse(afterSlowerMate.isSolved)
-            assertNotNull(afterSlowerMate.feedback)
+            assertTrue(afterSlowerMate.feedback.contains("попытка не засчитана"))
         } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun boardRetryUsesKnownCheckmateWithoutSearchingTerminalPosition() = runBlocking {
+        val vm = BoardViewModel()
+        val fen = "6k1/r4ppp/8/8/8/8/P4PPP/3R2K1 w - - 0 1"
+        val game = Game(
+            id = 1L, userId = 1L,
+            pgnData = "[SetUp \"1\"]\n[FEN \"$fen\"]\n\n1. a3 *",
+            playerColor = ChessColor.WHITE, playedAt = 1L, analysisStatus = AnalysisStatus.COMPLETED
+        )
+        val analyzed = AnalyzedMove(
+            gameId = 1L, moveIndex = 0, moveNumber = 1, color = ChessColor.WHITE,
+            quality = MoveQuality.MISTAKE, san = "a3", bestMove = "Rd8#",
+            evalBefore = 99900, evalAfter = 0, evalLoss = 500, comment = "Сильнее: 1. Rd8#."
+        )
+        val engine = object : ChessEngine {
+            var searches = 0
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine {
+                val board = Board().apply { loadFromFen(fen) }
+                check(!board.isMated && !board.isDraw) { "Terminal position must not be searched" }
+                searches++
+                return AnalysisLine("a7a6", 0, null, listOf("a7a6"), depth = depthLimit)
+            }
+            override suspend fun evaluate(fen: String, depthLimit: Int) = error("Unexpected evaluate")
+            override suspend fun getBestMove(fen: String, depthLimit: Int): String? = error("Unexpected getBestMove")
+            override suspend fun setOption(name: String, value: String) = Unit
+            override fun stop() = Unit
+            override fun destroy() = Unit
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                vm.loadGame(game, emptyList(), listOf(analyzed), listOf(99900, 0))
+                vm.goToMove(0)
+                vm.startRetryCurrentMove()
+                vm.submitRetryMove(Move(Square.H2, Square.H3), engine = engine)
+            }
+            withTimeout(10_000) {
+                while (withContext(Dispatchers.Main) { vm.retryState.value?.isCheckingEngine == true }) delay(15)
+            }
+            val result = withContext(Dispatchers.Main) { vm.retryState.value!! }
+            assertFalse(result.isSolved)
+            assertEquals(1, result.attemptsCount)
+            assertFalse(result.feedback.contains("попытка не засчитана"))
+            assertEquals(1, engine.searches)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun boardRetryIgnoresLateEngineFailureAfterReenteringSameMove() = runBlocking {
+        val vm = BoardViewModel()
+        val game = Game(
+            id = 1L, userId = 1L, pgnData = "1. e4 e5 2. Nf3 Nc6 3. a3 Bc5 *",
+            playerColor = ChessColor.WHITE, playedAt = 1L, analysisStatus = AnalysisStatus.COMPLETED
+        )
+        val analyzed = AnalyzedMove(
+            gameId = 1L, moveIndex = 4, moveNumber = 3, color = ChessColor.WHITE,
+            quality = MoveQuality.MISTAKE, san = "a3", bestMove = "Bb5",
+            evalBefore = 30, evalAfter = -20, evalLoss = 50, comment = "Неточность. Сильнее: 3. Bb5."
+        )
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
+                started.complete(Unit)
+                return try {
+                    withContext(NonCancellable) { release.await() }
+                    throw IllegalStateException("late engine failure")
+                } finally {
+                    finished.complete(Unit)
+                }
+            }
+            override suspend fun evaluate(fen: String, depthLimit: Int) = 0
+            override suspend fun getBestMove(fen: String, depthLimit: Int): String? = null
+            override suspend fun setOption(name: String, value: String) = Unit
+            override fun stop() = Unit
+            override fun destroy() = Unit
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                vm.loadGame(game, emptyList(), listOf(analyzed), listOf(20, 20, 25, 25, 30, -20, -20))
+                vm.goToMove(4)
+                vm.startRetryCurrentMove()
+                vm.submitRetryMove(Move(Square.F1, Square.C4), engine = engine)
+            }
+            withTimeout(10_000) { started.await() }
+            val oldCheck = withContext(Dispatchers.Main) { currentJob(vm, "retryCheckJob") }
+            withContext(Dispatchers.Main) {
+                vm.exitRetryMode()
+                vm.startRetryCurrentMove()
+                vm.submitRetryMove(Move(Square.F1, Square.B5))
+                assertTrue(vm.retryState.value!!.isSolved)
+            }
+            release.complete(Unit)
+            // Wait for the old job itself, not just the fake engine callback.
+            withTimeout(10_000) { finished.await(); oldCheck.join() }
+            val current = withContext(Dispatchers.Main) { vm.retryState.value!! }
+            assertTrue(current.isSolved)
+            assertEquals(1, current.attemptsCount)
+            assertFalse(current.feedback.contains("попытка не засчитана"))
+            assertEquals(Square.F1 to Square.B5, withContext(Dispatchers.Main) { vm.lastMove.value })
+        } finally {
+            release.complete(Unit)
             vm.viewModelScope.cancel()
         }
     }
@@ -774,9 +1213,9 @@ class TrainingRetryTest {
             override suspend fun init() = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine {
                 return if (fen.contains(" w ")) {
-                    AnalysisLine("a3a4", 500, null, listOf("a3a4"))
+                    AnalysisLine("a3a4", 500, null, listOf("a3a4"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 } else {
-                    AnalysisLine("d8d1", ChessEngine.MATE_VALUE - 100, 1, listOf("d8d1"))
+                    AnalysisLine("d8d1", ChessEngine.MATE_VALUE - 100, 1, listOf("d8d1"), depth = EngineAnalysisProfile.MOVE_VERIFICATION_DEPTH)
                 }
             }
         }
@@ -813,4 +1252,239 @@ class TrainingRetryTest {
             container.userRepository.deleteById(uid)
         }
     }
+    @Test fun explanationReviewClockOverlapsPauseAndIgnoresStaleDisposal() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "ReviewClock", email = "reviewclock${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val vm = TrainingViewModel(container)
+        fun field(name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        fun getLong(name: String) = field(name).getLong(vm)
+        fun elapsed(now: Long): Int = vm.javaClass.getDeclaredMethod("effectiveElapsedSeconds", Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(vm, now) as Int
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                field("startTime").setLong(vm, 1_000L)
+                field("plyTurnStartedAt").setLong(vm, 1_500L)
+                val snapshot = vm.uiState.value
+                val first = requireNotNull(vm.beginExplanationReview(snapshot, 4_000L))
+                assertEquals(3, elapsed(9_000L))
+                vm.onPauseTraining(6_000L)
+                vm.endExplanationReview(first, 8_000L)
+                assertEquals(3, elapsed(10_000L))
+                vm.onResumeTraining(11_000L)
+                assertEquals(8_000L, getLong("startTime"))
+                assertEquals(8_500L, getLong("plyTurnStartedAt"))
+                assertEquals(5, elapsed(13_000L))
+
+                val second = requireNotNull(vm.beginExplanationReview(vm.uiState.value, 14_000L))
+                vm.onPauseTraining(15_000L)
+                vm.onResumeTraining(17_000L) // Review still owns the clock.
+                assertEquals(6, elapsed(18_000L))
+                vm.endExplanationReview(second, 19_000L)
+                assertEquals(13_000L, getLong("startTime"))
+                assertEquals(13_500L, getLong("plyTurnStartedAt"))
+                assertEquals(7, elapsed(20_000L))
+                assertEquals(null, vm.beginExplanationReview(snapshot, 20_000L)) // stale UI snapshot
+
+                val stale = requireNotNull(vm.beginExplanationReview(vm.uiState.value, 21_000L))
+                vm.onSkipExercise()
+                val newStart = getLong("startTime")
+                vm.endExplanationReview(stale, 99_000L)
+                assertEquals(newStart, getLong("startTime"))
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun reviewedTimeIsExcludedFromSavedAttemptAndFirstMoveThinkTime() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "ReviewSave", email = "reviewsave${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val vm = TrainingViewModel(container)
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                val now = System.currentTimeMillis()
+                for (name in listOf("startTime", "plyTurnStartedAt")) {
+                    vm.javaClass.getDeclaredField(name).apply { isAccessible = true }.setLong(vm, now - 70_000L)
+                }
+                val token = requireNotNull(vm.beginExplanationReview(vm.uiState.value, now - 60_000L))
+                // An attempted training move while the dialog owns the clock is ignored.
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+                assertFalse(vm.uiState.value.isSolved)
+                vm.endExplanationReview(token, now)
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+            }
+            val saved = withTimeout(15_000L) {
+                var attempts = repo.getAttemptsByUserId(uid)
+                while (attempts.isEmpty()) { delay(20); attempts = repo.getAttemptsByUserId(uid) }
+                attempts.single()
+            }
+            assertTrue(saved.solved)
+            assertTrue(saved.timeSpentSeconds in 10..15)
+            assertTrue(requireNotNull(AttemptMetadata.extractFirstMoveThinkMs(saved)) in 10_000L..15_000L)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun pauseAndUnavailableCheckShareOneClockAndKeepBoardLocked() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "CheckPause", email = "checkpause${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val clock = AtomicLong(1_000L)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine by container.chessEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
+                entered.complete(Unit)
+                release.await()
+                return null
+            }
+        }
+        val vm = TrainingViewModel(container, engine) { clock.get() }
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        fun field(name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) {
+                clock.set(11_000L)
+                vm.onMoveMade(Move(Square.A2, Square.A3))
+            }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                clock.set(13_000L); vm.onPauseTraining()
+                clock.set(16_000L); vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                val checkingFen = vm.uiState.value.board.fen
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+                assertEquals(checkingFen, vm.uiState.value.board.fen)
+                assertFalse(vm.uiState.value.isSolved)
+                clock.set(17_000L); vm.onPauseTraining()
+                clock.set(22_000L); release.complete(Unit)
+            }
+            awaitState { it.checkUnavailable && it.isPaused }
+            withContext(Dispatchers.Main) {
+                vm.returnFromMoveCheck()
+                vm.retryMoveCheck()
+                assertTrue(vm.uiState.value.checkUnavailable)
+                assertTrue(vm.uiState.value.isPaused)
+                clock.set(25_000L); vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                clock.set(30_000L); vm.returnFromMoveCheck()
+                assertEquals(puzzle.fen, vm.uiState.value.board.fen)
+                assertFalse(vm.uiState.value.isInputLocked)
+                assertEquals(20_000L, field("startTime").getLong(vm))
+                assertEquals(20_000L, field("plyTurnStartedAt").getLong(vm))
+                clock.set(32_000L); vm.onMoveMade(Move(Square.D1, Square.D8))
+            }
+            val saved = withTimeout(15_000L) {
+                var attempts = repo.getAttemptsByUserId(uid)
+                while (attempts.isEmpty()) { delay(20); attempts = repo.getAttemptsByUserId(uid) }
+                attempts.single()
+            }
+            assertTrue(saved.solved)
+            assertEquals(12, saved.timeSpentSeconds)
+            assertEquals(12_000L, AttemptMetadata.extractFirstMoveThinkMs(saved))
+            assertEquals(0, AttemptMetadata.extractRetryCount(saved))
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun retryAfterUnavailableKeepsOriginalCheckingIntervalExcluded() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "CheckRetryClock", email = "checkretryclock${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val clock = AtomicLong(1_000L)
+        val release = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine by container.chessEngine {
+            var searches = 0
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
+                if (++searches == 1) return null
+                entered.complete(Unit)
+                release.await()
+                return AnalysisLine("a2a3", 0, null, listOf("a2a3"), depth = depthLimit)
+            }
+        }
+        val vm = TrainingViewModel(container, engine) { clock.get() }
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) { clock.set(11_000L); vm.onMoveMade(Move(Square.A2, Square.A3)) }
+            awaitState { it.checkUnavailable }
+            withContext(Dispatchers.Main) { clock.set(20_000L); vm.retryMoveCheck() }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                clock.set(22_000L); vm.onPauseTraining()
+                clock.set(25_000L); vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                clock.set(30_000L); release.complete(Unit)
+            }
+            val saved = withTimeout(15_000L) {
+                var attempts = repo.getAttemptsByUserId(uid)
+                while (attempts.isEmpty()) { delay(20); attempts = repo.getAttemptsByUserId(uid) }
+                attempts.single()
+            }
+            assertTrue(saved.solved)
+            assertEquals(10, saved.timeSpentSeconds)
+            assertEquals(10_000L, AttemptMetadata.extractFirstMoveThinkMs(saved))
+            assertEquals(0, AttemptMetadata.extractRetryCount(saved))
+            assertEquals(2, engine.searches)
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
 }

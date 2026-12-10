@@ -454,7 +454,10 @@ class GenerateExercisesFromMistakesUseCase(
         if (engineReady) {
             try {
                 val line = chessEngine.getBestMoveWithLine(fen, SOLUTION_DEPTH)
-                if (line != null && line.principalVariation.isNotEmpty()) {
+                if (
+                    line != null && line.isUnboundedAtDepth(SOLUTION_DEPTH) &&
+                    line.principalVariation.isNotEmpty()
+                ) {
                     val validated = validateUciSequence(board, line.principalVariation.take(MAX_SOLUTION_PLIES))
                     if (validated.isNotEmpty()) {
                         if (!relaxAmbiguityCheck) {

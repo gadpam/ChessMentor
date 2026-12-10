@@ -456,6 +456,17 @@ fun ChessBoard(
     }
 }
 
+/** One TalkBack description for an isolated read-only board, without clickable squares. */
+internal fun describeReadOnlyPosition(board: Board): String {
+    val pieces = (0 until 64).mapNotNull { index ->
+        val square = Square.squareAt(index)
+        val piece = board.getPiece(square)
+        if (piece == Piece.NONE) null else "${square.value().lowercase(Locale.ROOT)}: ${describePieceRu(piece)}"
+    }
+    val turn = if (board.sideToMove == Side.WHITE) "Ход белых" else "Ход чёрных"
+    return "$turn. Фигуры: ${pieces.joinToString(", ")}"
+}
+
 private fun describePieceRu(piece: Piece): String = when (piece) {
     Piece.WHITE_PAWN -> "белая пешка"
     Piece.WHITE_KNIGHT -> "белый конь"
