@@ -127,6 +127,6 @@ W/D/L в этом слое — **оценка результата, рассчи
 
 ## 6. Следующее конкретное действие
 
-Текущее следующее действие — начать кандидатный эпик `MATE_THREAT` из [coaching-roadmap.md](coaching-roadmap.md): сначала подтвердить политику и единицы `mateIn`/score на Stockfish integration cases, затем добавить pure verifier для легальной PV, фактического checkmate, стороны и согласованного mate count; связать `UNAVAILABLE` с отсутствием штрафа; закрыть positive, counterexample и fail-closed тесты. Не менять Room. Решение о любых user-facing выводах принимать только после того, как доказательство и путь retry согласованы.
+Текущее следующее действие — проверить кандидатный срез `MATE_THREAT` из [coaching-roadmap.md](coaching-roadmap.md) штатной Gradle-сборкой и Android instrumentation: позитивные и отрицательные матовые оценки Stockfish/JNI, `UNAVAILABLE` без штрафа и отмена/stale retry. Pure verifier и его подключения уже добавлены; Linux host-проверка bridge не заменяет тест на Android. До прохождения этих ворот не считать эпик завершённым. Не менять Room.
 
 DecisionBreadth остаётся отдельным заблокированным треком. У него есть протокол и синтетические инструменты сбора/слепой разметки, но нет реального frozen snapshot и независимой разметки. Лицензированный Lichess seed-пул не является ground truth; не менять пороги 25/100 cp и не подключать classifier к UI, retry или rating.

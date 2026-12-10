@@ -1566,6 +1566,8 @@ class TrainingViewModel(
                 currentCoroutineContext().ensureActive()
                 TrainingMoveQuality.UNAVAILABLE
             }
+            // Do not apply a late verdict after the user left or reloaded this exercise.
+            currentCoroutineContext().ensureActive()
             if (quality == TrainingMoveQuality.UNAVAILABLE) {
                 pendingCheck = check
                 _uiState.value = _uiState.value.copy(
@@ -1906,10 +1908,16 @@ class TrainingViewModel(
                     boardBefore = boardBefore,
                     playerMove = userMove,
                     bestMoveLine = bestMoveLineObj,
-                    punishmentLine = punishmentLineObj
+                    punishmentLine = punishmentLineObj,
+                    requiredDepth = VERIFICATION_DEPTH
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Semantic analysis error", e)
+                null
+            }
+            if (analysis == null) {
                 fallbackMistakeHandling(fenBefore, userMove)
                 return
             }

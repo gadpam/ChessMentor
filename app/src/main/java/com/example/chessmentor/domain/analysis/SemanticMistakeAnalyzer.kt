@@ -38,8 +38,25 @@ class SemanticMistakeAnalyzer(
         boardBefore: Board,
         playerMove: Move,
         bestMoveLine: AnalysisLine,
-        punishmentLine: AnalysisLine
-    ): MistakeAnalysis {
+        punishmentLine: AnalysisLine,
+        requiredDepth: Int
+    ): MistakeAnalysis? {
+        // Null means no reliable explanation, not a negative chess verdict.
+        if (boardBefore.isMated || boardBefore.isStaleMate || boardBefore.isDraw ||
+            !ChessMoveUtils.isStrictlyLegal(boardBefore, playerMove)
+        ) return null
+        val boardAfterPlayer = Board().apply { loadFromFen(boardBefore.fen) }
+        if (!boardAfterPlayer.doMove(playerMove)) return null
+        if (!isLegalCompletedPv(boardBefore, bestMoveLine, requiredDepth) ||
+            !isLegalCompletedPv(boardAfterPlayer, punishmentLine, requiredDepth)
+        ) return null
+        val bestMate = if (bestMoveLine.claimsMate()) {
+            verifyMateLine(boardBefore, bestMoveLine, requiredDepth) ?: return null
+        } else null
+        val punishmentMate = if (punishmentLine.claimsMate()) {
+            verifyMateLine(boardAfterPlayer, punishmentLine, requiredDepth) ?: return null
+        } else null
+
         val playerSide = boardBefore.sideToMove
         val opponentSide = playerSide.flip()
         val fenBefore = boardBefore.fen
@@ -48,28 +65,23 @@ class SemanticMistakeAnalyzer(
         val evalBest = bestMoveLine.score
         val evalAfterPlayer = -punishmentLine.score
 
-        val boardAfterPlayer = Board().apply {
-            loadFromFen(fenBefore)
-            doMove(playerMove)
-        }
-
         val punishmentMoves = punishmentLine.principalVariation.take(6)
         val tags = mutableSetOf<String>()
 
-        // 1. Проверка на форсированный мат от соперника
-        val opponentMateIn = punishmentLine.mateIn
-        if (opponentMateIn != null && opponentMateIn > 0) {
-            val mateMotif = detectMateMotif(boardAfterPlayer, punishmentMoves, opponentSide)
+        // 1. Мат соперника в проверенной линии (не доказательство форсированности).
+        val opponentMateIn = punishmentMate?.takeIf { it.winner == opponentSide }?.movesToMate
+        if (opponentMateIn != null) {
+            val mateMotif = detectMateMotif(boardAfterPlayer, punishmentLine.principalVariation, opponentSide)
             tags.add("MATE_THREAT")
             mateMotif?.let { tags.add(it.name) }
 
             val explanation = when (mateMotif) {
                 TacticalMotif.SMOTHERED_MATE ->
-                    "Допущен спёртый мат в $opponentMateIn ${pluralMoves(opponentMateIn)}!"
+                    "В проверенной линии движка соперник ставит спёртый мат в $opponentMateIn ${pluralMoves(opponentMateIn)}."
                 TacticalMotif.BACK_RANK ->
-                    "Слабость последней горизонтали — мат в $opponentMateIn ${pluralMoves(opponentMateIn)}!"
+                    "В проверенной линии движка соперник ставит мат на последней горизонтали в $opponentMateIn ${pluralMoves(opponentMateIn)}."
                 else ->
-                    "Этот ход допускает форсированный мат в $opponentMateIn ${pluralMoves(opponentMateIn)}!"
+                    "В проверенной линии движка соперник ставит мат в $opponentMateIn ${pluralMoves(opponentMateIn)}."
             }
 
             return MistakeAnalysis(
@@ -80,7 +92,7 @@ class SemanticMistakeAnalyzer(
                 betterMoveInfo = buildBetterMoveInfo(
                     boardBefore = boardBefore,
                     bestMoveLine = bestMoveLine,
-                    defaultExplanation = "Защищало от матовой угрозы"
+                    defaultExplanation = "Ход, предложенный движком"
                 ),
                 punishmentLine = punishmentMoves,
                 patternTags = tags
@@ -96,15 +108,15 @@ class SemanticMistakeAnalyzer(
         )
 
         // 3. Проверяем упущенную тактику или упущенный мат в лучшем ходе игрока
-        val playerMissedMate = bestMoveLine.mateIn != null && bestMoveLine.mateIn > 0
+        val playerMateIn = bestMate?.takeIf { it.winner == playerSide }?.movesToMate
         val bestMoveMotif = detectTacticalMotifForMove(
             board = boardBefore,
             moveUci = bestMoveLine.bestMove,
             materialLoss = null
         )
 
-        if (playerMissedMate) {
-            val mateMoves = bestMoveLine.mateIn!!
+        if (playerMateIn != null) {
+            val mateMoves = playerMateIn
             val mateMotif = detectMateMotif(boardBefore, bestMoveLine.principalVariation, playerSide)
                 ?: bestMoveMotif
             tags.add("MISSED_MATE")
@@ -114,11 +126,11 @@ class SemanticMistakeAnalyzer(
                 category = MistakeCategory.MISSED_TACTIC,
                 tacticalMotif = mateMotif,
                 materialLoss = materialLoss,
-                explanation = "Упущен форсированный мат в $mateMoves ${pluralMoves(mateMoves)}!",
+                explanation = "В проверенной линии предложенного движком хода следует мат в $mateMoves ${pluralMoves(mateMoves)}.",
                 betterMoveInfo = buildBetterMoveInfo(
                     boardBefore = boardBefore,
                     bestMoveLine = bestMoveLine,
-                    defaultExplanation = "Вело к мату в $mateMoves ${pluralMoves(mateMoves)}"
+                    defaultExplanation = "В проверенной линии — мат в $mateMoves ${pluralMoves(mateMoves)}"
                 ),
                 punishmentLine = punishmentMoves,
                 patternTags = tags

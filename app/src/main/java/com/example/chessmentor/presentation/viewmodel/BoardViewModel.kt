@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.domain.analysis.GameMoveClassifier
 import com.example.chessmentor.domain.analysis.GameReviewHelper
+import com.example.chessmentor.domain.analysis.retryPositionScore
+import com.example.chessmentor.domain.analysis.terminalRetryScore
 import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.entity.AnalyzedMove
 import com.example.chessmentor.domain.entity.ChessColor
@@ -30,6 +32,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -123,6 +127,8 @@ class BoardViewModel : ViewModel() {
 
     private var engineJob: Job? = null
     private var retryCheckJob: Job? = null
+    // Distinguishes retry sessions even when they target the same move index.
+    private var retryCheckEpoch = 0L
     private var cachedEngine: ChessEngine? = null
     private var pendingJumpGameId: Long? = null
     private var pendingJumpMoveIndex: Int? = null
@@ -310,6 +316,7 @@ class BoardViewModel : ViewModel() {
     // ==================== НАВИГАЦИЯ ПО ПАРТИИ И КЛЮЧЕВЫМ МОМЕНТАМ ====================
 
     private fun clearInteractiveOverlays() {
+        retryCheckEpoch++
         retryCheckJob?.cancel()
         retryState.value = null
         variationSteps.clear()
@@ -644,8 +651,7 @@ class BoardViewModel : ViewModel() {
                 } else {
                     board.value = boardFromFen(state.fenBefore)
                     retryState.value = state.copy(
-                        attemptsCount = nextAttempts,
-                        feedback = "${eval.message}"
+                        feedback = "Не удалось проверить ход движком Stockfish — попытка не засчитана"
                     )
                 }
             }
@@ -668,7 +674,6 @@ class BoardViewModel : ViewModel() {
         val boardAttempt = boardFromFen(state.fenBefore)
         val attemptMove = ChessMoveUtils.parseUciMove(boardAttempt, eval.attemptedUci) ?: return
         if (!boardAttempt.doMove(attemptMove)) return
-        val fenAfterAttempt = boardAttempt.fen
 
         // Если ход сразу ставит мат — засчитываем мгновенно без обращения к движку
         if (boardAttempt.isMated) {
@@ -688,7 +693,6 @@ class BoardViewModel : ViewModel() {
         val boardBest = boardFromFen(state.fenBefore)
         val bestMove = ChessMoveUtils.parseUciMove(boardBest, eval.expectedBestUci) ?: return
         if (!boardBest.doMove(bestMove)) return
-        val fenAfterBest = boardBest.fen
 
         retryState.value = state.copy(
             isCheckingEngine = true,
@@ -696,20 +700,24 @@ class BoardViewModel : ViewModel() {
         )
 
         retryCheckJob?.cancel()
+        val checkEpoch = ++retryCheckEpoch
         retryCheckJob = viewModelScope.launch {
             try {
                 val verdict = withContext(Dispatchers.IO) {
-                    if (!engine.init()) return@withContext EngineEquivVerdict.UNAVAILABLE
-                    val oppAfterAttempt = engine.getBestMoveWithLine(fenAfterAttempt, RETRY_EQUIV_CHECK_DEPTH)
-                        ?.takeIf {
-                            it.bestMove.isNotBlank() && it.isUnboundedAtDepth(RETRY_EQUIV_CHECK_DEPTH)
-                        } ?: return@withContext EngineEquivVerdict.UNAVAILABLE
-                    val oppAfterBest = engine.getBestMoveWithLine(fenAfterBest, RETRY_EQUIV_CHECK_DEPTH)
-                        ?.takeIf {
-                            it.bestMove.isNotBlank() && it.isUnboundedAtDepth(RETRY_EQUIV_CHECK_DEPTH)
-                        } ?: return@withContext EngineEquivVerdict.UNAVAILABLE
-                    val moverScoreAttempt = -oppAfterAttempt.score
-                    val moverScoreBest = -oppAfterBest.score
+                    // Checkmate/draw have exact scores even though no legal engine move exists.
+                    val attemptTerminal = terminalRetryScore(boardAttempt)
+                    val bestTerminal = terminalRetryScore(boardBest)
+                    if ((attemptTerminal == null || bestTerminal == null) && !engine.init()) {
+                        return@withContext EngineEquivVerdict.UNAVAILABLE
+                    }
+                    val oppAfterAttempt = attemptTerminal
+                        ?: retryPositionScore(engine, boardAttempt, RETRY_EQUIV_CHECK_DEPTH)
+                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
+                    val oppAfterBest = bestTerminal
+                        ?: retryPositionScore(engine, boardBest, RETRY_EQUIV_CHECK_DEPTH)
+                        ?: return@withContext EngineEquivVerdict.UNAVAILABLE
+                    val moverScoreAttempt = -oppAfterAttempt
+                    val moverScoreBest = -oppAfterBest
                     when {
                         GameReviewHelper.areEngineScoresEquivalent(moverScoreBest, moverScoreAttempt) ->
                             EngineEquivVerdict.EQUIVALENT
@@ -720,7 +728,7 @@ class BoardViewModel : ViewModel() {
                 }
 
                 val current = retryState.value ?: return@launch
-                if (current.targetMoveIndex != state.targetMoveIndex) return@launch
+                if (checkEpoch != retryCheckEpoch || current.targetMoveIndex != state.targetMoveIndex) return@launch
 
                 when (verdict) {
                     EngineEquivVerdict.EQUIVALENT -> {
@@ -745,7 +753,7 @@ class BoardViewModel : ViewModel() {
                             isCheckingEngine = false,
                             hintArrowUci = null,
                             attemptsCount = nextAttempts,
-                            feedback = "Засчитано как практический выигрыш: ход сохраняет решающий перевес, хотя движок нашёл форсированный мат."
+                            feedback = "Засчитано как практический выигрыш: по оценке движка ход сохраняет решающий перевес, хотя в другом варианте найден мат."
                         )
                     }
 
@@ -769,9 +777,10 @@ class BoardViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Equivalent retry check failed", e)
                 val current = retryState.value ?: return@launch
-                if (current.targetMoveIndex != state.targetMoveIndex) return@launch
+                if (checkEpoch != retryCheckEpoch || current.targetMoveIndex != state.targetMoveIndex) return@launch
                 board.value = boardFromFen(state.fenBefore)
                 retryState.value = current.copy(
                     isCheckingEngine = false,
@@ -1101,6 +1110,7 @@ class BoardViewModel : ViewModel() {
     }
 
     private fun cancelEngineJobs() {
+        retryCheckEpoch++
         engineJob?.cancel()
         retryCheckJob?.cancel()
         engineJob = null

@@ -2,7 +2,13 @@ package com.example.chessmentor.data.engine
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.chessmentor.domain.analysis.verifyMateLine
 import com.example.chessmentor.domain.engine.EngineStatus
+import com.example.chessmentor.domain.training.TrainingMoveQuality
+import com.example.chessmentor.domain.training.verifyTrainingMove
+import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.Square
+import com.github.bhlangonijr.chesslib.move.Move
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +56,70 @@ class StockfishSearchTest {
             // Training evaluates the position after the player's non-solution move.
             assertTrue(ChessMoveUtils.applyUciMove(board, "f2f3"))
             assertFalse(ChessEngine.isMateScore(engine.evaluate(board.fen, 3)))
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test fun mateScoresUseSideToMoveAndWinningSidesMoveCount() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue("Stockfish init: ${engine.status.value}", engine.init())
+            val depth = 5
+            val winning = Board().apply {
+                loadFromFen("4r1k1/5ppp/8/8/8/P7/5PPP/6K1 b - - 0 1")
+            }
+            val winningLine = requireNotNull(engine.getBestMoveWithLine(winning.fen, depth))
+            assertEquals(1, winningLine.mateIn)
+            assertEquals(ChessEngine.MATE_VALUE - 100, winningLine.score)
+            assertEquals(Side.BLACK, requireNotNull(verifyMateLine(winning, winningLine, depth)).winner)
+
+            // Black has only Ka2, followed by Qb2 mate. The root score is negative,
+            // but the mating side still makes one move in this two-ply variation.
+            val losing = Board().apply {
+                loadFromFen("8/8/8/8/8/2Q5/8/k1K5 b - - 0 1")
+            }
+            val losingLine = requireNotNull(engine.getBestMoveWithLine(losing.fen, depth))
+            assertEquals(-1, losingLine.mateIn)
+            assertEquals(-(ChessEngine.MATE_VALUE - 100), losingLine.score)
+            assertEquals(Side.WHITE, requireNotNull(verifyMateLine(losing, losingLine, depth)).winner)
+
+            val twoMoveDepth = 7
+            val mateInTwo = Board().apply {
+                loadFromFen("7k/8/8/6K1/8/8/6Q1/8 w - - 0 1")
+            }
+            val winningTwo = requireNotNull(engine.getBestMoveWithLine(mateInTwo.fen, twoMoveDepth))
+            assertEquals(2, winningTwo.mateIn)
+            assertEquals(ChessEngine.MATE_VALUE - 200, winningTwo.score)
+            assertEquals(3, winningTwo.principalVariation.size)
+            assertEquals(Side.WHITE, requireNotNull(verifyMateLine(mateInTwo, winningTwo, twoMoveDepth)).winner)
+
+            val matedInTwo = Board().apply {
+                loadFromFen("8/4K3/6k1/8/6Q1/8/8/8 b - - 0 1")
+            }
+            val losingTwo = requireNotNull(engine.getBestMoveWithLine(matedInTwo.fen, twoMoveDepth))
+            assertEquals(-2, losingTwo.mateIn)
+            assertEquals(-(ChessEngine.MATE_VALUE - 200), losingTwo.score)
+            assertEquals(4, losingTwo.principalVariation.size)
+            assertEquals(Side.WHITE, requireNotNull(verifyMateLine(matedInTwo, losingTwo, twoMoveDepth)).winner)
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test fun verifiedMateTempoSupportsTrainingComparison() = runBlocking {
+        val engine = StockfishEngine(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            assertTrue("Stockfish init: ${engine.status.value}", engine.init())
+            val fen = "8/8/8/8/6K1/8/Q7/6k1 w - - 0 1"
+            assertEquals(
+                TrainingMoveQuality.BEST,
+                verifyTrainingMove(engine, fen, Move(Square.G4, Square.G3), isDefensive = false)
+            )
+            assertEquals(
+                TrainingMoveQuality.MISTAKE,
+                verifyTrainingMove(engine, fen, Move(Square.A2, Square.E2), isDefensive = false)
+            )
         } finally {
             engine.destroy()
         }
