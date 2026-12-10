@@ -4,13 +4,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import com.example.chessmentor.data.engine.AnalysisLine
 import com.example.chessmentor.domain.analysis.MistakeAnalysis
 import com.example.chessmentor.domain.analysis.MistakeCategory
-import com.example.chessmentor.domain.analysis.VerifiedMateResponse
+import com.example.chessmentor.domain.analysis.verifiedMateResponse
 import com.example.chessmentor.domain.training.SessionSummary
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.presentation.ui.components.screen.BottomControlPanel
@@ -18,9 +22,14 @@ import com.example.chessmentor.presentation.ui.components.screen.SessionSummaryC
 import com.example.chessmentor.presentation.ui.components.screen.SmartSessionProgressBar
 import com.example.chessmentor.presentation.ui.components.screen.SolutionResultInlineCard
 import com.example.chessmentor.presentation.ui.components.screen.UnifiedFeedbackPanel
+import com.example.chessmentor.presentation.viewmodel.HintLevel
 import com.example.chessmentor.presentation.viewmodel.SessionStats
 import com.example.chessmentor.presentation.viewmodel.SmartSessionStepStatus
 import com.example.chessmentor.presentation.viewmodel.TrainingUiState
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Square
+import com.github.bhlangonijr.chesslib.move.Move
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +49,10 @@ class TrainingFeedbackTest {
 
     @Test fun verifiedOpponentMateAppearsOnlyInRequestedDetailsAndClosesOnTaskChange() {
         val line = "1... a6 2. a3 e5 3. g4 Qh4#"
+        val evidence = requireNotNull(verifiedMateResponse(
+            Board(), Move(Square.F2, Square.F3),
+            AnalysisLine("a7a6", 99700, 3, listOf("a7a6", "a2a3", "e7e5", "g2g4", "d8h4"), depth = 12), 12
+        ))
         val analysis = MistakeAnalysis(
             category = MistakeCategory.MATE_THREAT,
             tacticalMotif = null,
@@ -47,7 +60,7 @@ class TrainingFeedbackTest {
             explanation = "В проверенной линии соперник ставит мат.",
             betterMoveInfo = null,
             punishmentLine = emptyList(),
-            verifiedMateResponse = VerifiedMateResponse("f3", "after-player-fen", listOf("a7a6"), line)
+            verifiedMateResponse = evidence
         )
         var state by mutableStateOf(TrainingUiState(
             hasActiveExercise = true,
@@ -75,6 +88,68 @@ class TrainingFeedbackTest {
         ui.runOnIdle { state = state.copy(currentMistakeAnalysis = analysis, checkUnavailable = true) }
         ui.onNodeWithText("Попробуйте ещё раз").performClick()
         ui.onNodeWithText(line, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun mateBoardReviewIsIsolatedAndClosesOnExerciseChange() {
+        val trainingBoard = Board()
+        val originalFen = trainingBoard.fen
+        val evidence = requireNotNull(verifiedMateResponse(
+            trainingBoard, Move(Square.F2, Square.F3),
+            AnalysisLine("a7a6", 99700, 3, listOf("a7a6", "a2a3", "e7e5", "g2g4", "d8h4"), depth = 12), 12
+        ))
+        val analysis = MistakeAnalysis(
+            category = MistakeCategory.MATE_THREAT, tacticalMotif = null, materialLoss = null,
+            explanation = "В проверенной линии соперник ставит мат.", betterMoveInfo = null,
+            punishmentLine = emptyList(), verifiedMateResponse = evidence
+        )
+        var state by mutableStateOf(TrainingUiState(
+            board = trainingBoard, hasActiveExercise = true, feedbackMessage = "Попробуйте ещё раз",
+            currentMistakeAnalysis = analysis, hintLevel = HintLevel.PIECE_HIGHLIGHT,
+            sessionStats = SessionStats(failed = 1), lastRatingDelta = -5
+        ))
+        ui.setContent { UnifiedFeedbackPanel(state) }
+        ui.onNodeWithText("Посмотреть вариант на доске").assertDoesNotExist()
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText("Посмотреть вариант на доске").performScrollTo().performClick()
+        ui.onNodeWithText("Шаг 0 из 5: Старт").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("f3: белая пешка", substring = true).assertExists()
+        ui.onNodeWithContentDescription("Назад по варианту").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Вперёд по варианту").performScrollTo().performClick()
+        ui.onNodeWithText("Шаг 1 из 5: 1... a6").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("В конец варианта").performScrollTo().performClick()
+        ui.onNodeWithText("Шаг 5 из 5: 3... Qh4#").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("h4: чёрный ферзь", substring = true).assertExists()
+        ui.onNodeWithContentDescription("Вперёд по варианту").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("В начало варианта").performScrollTo().performClick()
+        ui.onNodeWithText("Шаг 0 из 5: Старт").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(originalFen, state.board.fen)
+            assertEquals(1, state.sessionStats.failed)
+            assertEquals(-5, state.lastRatingDelta)
+            assertEquals(HintLevel.PIECE_HIGHLIGHT, state.hintLevel)
+        }
+        // A load/replacement closes the isolated viewer instead of showing the old line.
+        ui.runOnIdle { state = state.copy(isLoading = true, currentMistakeAnalysis = null) }
+        ui.onNodeWithText("Проверенный вариант").assertDoesNotExist()
+        ui.onNodeWithText("Попробуйте ещё раз").assertIsDisplayed()
+    }
+
+    @Test fun brokenMateEvidenceDoesNotOfferBoardReview() {
+        val evidence = requireNotNull(verifiedMateResponse(
+            Board(), Move(Square.F2, Square.F3),
+            AnalysisLine("a7a6", 99700, 3, listOf("a7a6", "a2a3", "e7e5", "g2g4", "d8h4"), depth = 12), 12
+        )).copy(movesUci = listOf("a7a6"))
+        val analysis = MistakeAnalysis(
+            category = MistakeCategory.MATE_THREAT, tacticalMotif = null, materialLoss = null,
+            explanation = "Вариант недоступен", betterMoveInfo = null,
+            punishmentLine = emptyList(), verifiedMateResponse = evidence
+        )
+        ui.setContent { UnifiedFeedbackPanel(TrainingUiState(
+            hasActiveExercise = true, feedbackMessage = "Попробуйте ещё раз", currentMistakeAnalysis = analysis
+        )) }
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText("Посмотреть вариант на доске").assertDoesNotExist()
+        ui.onNodeWithText("Qh4#", substring = true).assertDoesNotExist()
     }
 
     @Test fun revealedSolutionKeepsLineAndScheduleInDetailsOnly() {
