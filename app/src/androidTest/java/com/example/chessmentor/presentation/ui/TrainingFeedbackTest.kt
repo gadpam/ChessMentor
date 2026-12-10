@@ -1,10 +1,16 @@
 package com.example.chessmentor.presentation.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import com.example.chessmentor.domain.analysis.MistakeAnalysis
+import com.example.chessmentor.domain.analysis.MistakeCategory
+import com.example.chessmentor.domain.analysis.VerifiedMateResponse
 import com.example.chessmentor.domain.training.SessionSummary
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.presentation.ui.components.screen.BottomControlPanel
@@ -30,6 +36,45 @@ class TrainingFeedbackTest {
         ui.onNodeWithText(reason, substring = true).assertIsDisplayed()
         ui.onNodeWithText("К доске").performClick()
         ui.onNodeWithText("Попробуйте ещё раз").assertIsDisplayed()
+    }
+
+    @Test fun verifiedOpponentMateAppearsOnlyInRequestedDetailsAndClosesOnTaskChange() {
+        val line = "1... a6 2. a3 e5 3. g4 Qh4#"
+        val analysis = MistakeAnalysis(
+            category = MistakeCategory.MATE_THREAT,
+            tacticalMotif = null,
+            materialLoss = null,
+            explanation = "В проверенной линии соперник ставит мат.",
+            betterMoveInfo = null,
+            punishmentLine = emptyList(),
+            verifiedMateResponse = VerifiedMateResponse("f3", "after-player-fen", listOf("a7a6"), line)
+        )
+        var state by mutableStateOf(TrainingUiState(
+            hasActiveExercise = true,
+            feedbackMessage = "Попробуйте ещё раз",
+            currentMistakeAnalysis = analysis
+        ))
+        ui.setContent { UnifiedFeedbackPanel(state) }
+        ui.onNodeWithText(line, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText(line, substring = true).assertIsDisplayed()
+        ui.onNodeWithText("не доказательство форсированного мата", substring = true).assertIsDisplayed()
+
+        // Loading another exercise must close the open dialog and hide stale evidence.
+        ui.runOnIdle { state = state.copy(isLoading = true) }
+        ui.onNodeWithText(line, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText(line, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("К доске").performClick()
+
+        // Even stale or malformed state must not expose a best-line spoiler.
+        ui.runOnIdle { state = state.copy(isLoading = false, currentMistakeAnalysis = analysis.copy(category = MistakeCategory.MISSED_TACTIC)) }
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText(line, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("К доске").performClick()
+        ui.runOnIdle { state = state.copy(currentMistakeAnalysis = analysis, checkUnavailable = true) }
+        ui.onNodeWithText("Попробуйте ещё раз").performClick()
+        ui.onNodeWithText(line, substring = true).assertDoesNotExist()
     }
 
     @Test fun revealedSolutionKeepsLineAndScheduleInDetailsOnly() {

@@ -95,7 +95,8 @@ class SemanticMistakeAnalyzer(
                     defaultExplanation = "Ход, предложенный движком"
                 ),
                 punishmentLine = punishmentMoves,
-                patternTags = tags
+                patternTags = tags,
+                verifiedMateResponse = verifiedMateResponse(boardBefore, playerMove, punishmentLine, requiredDepth)
             )
         }
 

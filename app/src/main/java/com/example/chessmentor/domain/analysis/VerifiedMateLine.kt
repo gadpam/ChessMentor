@@ -5,9 +5,57 @@ import com.example.chessmentor.data.engine.ChessEngine
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.move.Move
+import com.github.bhlangonijr.chesslib.move.MoveList
 
 /** A particular PV ends in checkmate; this does not prove mate against other defenses. */
 internal data class VerifiedMateLine(val winner: Side, val movesToMate: Int)
+
+/** A single replayable, verified response after the user's move, not proof of forced mate. */
+data class VerifiedMateResponse internal constructor(
+    val attemptedMoveSan: String,
+    val startFen: String,
+    val movesUci: List<String>,
+    val numberedSan: String
+)
+
+/** Construct display evidence only after replaying the entire response to mate. */
+internal fun verifiedMateResponse(
+    boardBefore: Board, attemptedMove: Move, line: AnalysisLine, requiredDepth: Int
+): VerifiedMateResponse? {
+    // Snapshot the list so verification and formatting refer to the same variation.
+    val snapshot = line.copy(principalVariation = line.principalVariation.toList())
+    return try {
+        val replay = Board().apply { loadFromFen(boardBefore.fen) }
+        if (!ChessMoveUtils.isStrictlyLegal(replay, attemptedMove)) return null
+        val attemptedSan = MoveList(replay.fen).apply { add(attemptedMove) }.toSanArray().singleOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        if (!replay.doMove(attemptedMove)) return null
+        val startFen = replay.fen
+        val proof = verifyMateLine(replay, snapshot, requiredDepth) ?: return null
+        if (proof.winner != replay.sideToMove) return null
+        val tokens = mutableListOf<String>()
+        val normalizedMoves = mutableListOf<String>()
+        for ((index, uci) in snapshot.principalVariation.withIndex()) {
+            val move = ChessMoveUtils.parseUciMove(replay, uci) ?: return null
+            val side = replay.sideToMove
+            val moveNumber = replay.moveCounter.coerceAtLeast(1)
+            val san = MoveList(replay.fen).apply { add(move) }.toSanArray().singleOrNull()
+                ?.takeIf { it.isNotBlank() } ?: return null
+            if (!replay.doMove(move)) return null
+            normalizedMoves.add(ChessMoveUtils.moveToUci(move))
+            tokens.add(when {
+                side == Side.WHITE -> "$moveNumber. $san"
+                index == 0 -> "$moveNumber... $san"
+                else -> san
+            })
+        }
+        if (!replay.isMated) return null
+        VerifiedMateResponse(attemptedSan, startFen, normalizedMoves.toList(), tokens.joinToString(" "))
+    } catch (_: Exception) {
+        null
+    }
+}
 
 internal fun AnalysisLine.claimsMate(): Boolean =
     mateIn != null || ChessEngine.isMateScore(score)

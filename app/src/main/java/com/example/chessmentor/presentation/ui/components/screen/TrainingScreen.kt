@@ -103,6 +103,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.chessmentor.R
 import com.example.chessmentor.di.AppContainer
+import com.example.chessmentor.domain.analysis.MistakeCategory
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.training.SessionSummary
 import com.example.chessmentor.domain.training.TrainingMode
@@ -1122,9 +1123,19 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
     } else {
         uiState.feedbackMessage ?: uiState.exerciseSubtitle ?: if (isErrorNow) "Неверный ход" else null
     }
+    // The response starts after the user's rejected move; the alternative best
+    // line is deliberately not disclosed by opening ordinary explanation details.
+    val mateResponse = analysis?.verifiedMateResponse?.takeIf {
+        analysis?.category == MistakeCategory.MATE_THREAT && uiState.hasActiveExercise &&
+            !uiState.checkUnavailable && !uiState.isLoading && !uiState.isPaused &&
+            !isFinished && !uiState.isFreeAnalysisMode
+    }
     val details = listOfNotNull(
         mainText,
         motifNow?.let { "Мотив: $it" },
+        mateResponse?.let {
+            "После вашего хода ${it.attemptedMoveSan}: один проверенный вариант, не доказательство форсированного мата:\n${it.numberedSan}"
+        },
         uiState.postSolveExplanation.takeIf { isFinished && !uiState.isFreeAnalysisMode },
         uiState.solutionSanLine.takeIf { isFinished && !uiState.isFreeAnalysisMode },
         uiState.nextReviewNote.takeIf { isFinished && !uiState.isFreeAnalysisMode }
@@ -1137,7 +1148,9 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         isFinished -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    var showDetails by remember { mutableStateOf(false) }
+    var showDetails by remember(analysis, isFinished, uiState.hasActiveExercise, uiState.isLoading, uiState.checkUnavailable, uiState.isPaused) {
+        mutableStateOf(false)
+    }
     val hasMoreDetails = details.size > 1 || (uiState.feedbackMessage?.contains('\n') == true)
     Surface(
         onClick = { showDetails = true },

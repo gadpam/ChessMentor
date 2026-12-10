@@ -351,6 +351,72 @@ class TrainingRetryTest {
         }
     }
 
+    @Test fun verifiedMateResponseRemainsAvailableAfterTruncatedAnimation() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "MateEvidence", email = "mate_evidence_${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val startFen = Board().fen
+        val badMove = Move(Square.F2, Square.F3)
+        val afterFen = Board().apply { loadFromFen(startFen); check(doMove(badMove)) }.fen
+        val responseMoves = listOf("a7a6", "a2a3", "e7e5", "g2g4", "d8h4")
+        val engine = object : ChessEngine {
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? = when (fen) {
+                startFen -> AnalysisLine("e2e4", 0, null, listOf("e2e4"), depth = depthLimit)
+                afterFen -> AnalysisLine("a7a6", 99700, 3, responseMoves, depth = depthLimit)
+                else -> null
+            }
+            override suspend fun getBestMove(fen: String, depthLimit: Int): String? = null
+            override suspend fun evaluate(fen: String, depthLimit: Int) = 0
+            override suspend fun setOption(name: String, value: String) = Unit
+            override fun stop() = Unit
+            override fun destroy() = Unit
+        }
+        val vm = TrainingViewModel(container, engine)
+        val repo = container.exerciseRepository
+        try {
+            repo.saveExercise(Exercise(
+                fenPosition = startFen,
+                solutionMoves = listOf("e2e4"),
+                tacticalPattern = TacticalPattern.BACK_RANK_MATE,
+                patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                difficultyRating = 45,
+                theme = TacticalTheme.TACTIC,
+                createdFrom = ExerciseSource.MISTAKE,
+                sourceGameId = gid,
+                sourceMoveNumber = 1
+            ))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.hasActiveExercise && !vm.uiState.value.isInputLocked }) delay(20)
+            }
+            assertEquals(null, withContext(Dispatchers.Main) { vm.uiState.value.currentMistakeAnalysis })
+            withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
+            withTimeout(20_000L) {
+                while (withContext(Dispatchers.Main) {
+                    vm.uiState.value.currentMistakeAnalysis?.verifiedMateResponse == null ||
+                        vm.uiState.value.isInputLocked || vm.uiState.value.isAnimatingPunishment
+                }) delay(20)
+            }
+            val state = withContext(Dispatchers.Main) { vm.uiState.value }
+            val evidence = requireNotNull(state.currentMistakeAnalysis?.verifiedMateResponse)
+            assertEquals(startFen, state.board.fen)
+            assertEquals("f3", evidence.attemptedMoveSan)
+            assertEquals(afterFen, evidence.startFen)
+            assertEquals(responseMoves, evidence.movesUci)
+            assertEquals("1... a6 2. a3 e5 3. g4 Qh4#", evidence.numberedSan)
+            assertFalse(state.moveRevealedInExercise)
+            assertEquals(1, state.sessionStats.failed)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
     @Test fun invalidExplanationLinesDoNotCreateAnUnverifiedOpponentResponse() = runBlocking {
         val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
         val startFen = "4r1k1/5pp1/7p/8/Q7/8/4RPPP/4R1K1 w - - 0 1"
