@@ -3,26 +3,23 @@ set -Eeuo pipefail
 
 mkdir -p app/build/outputs/androidTest-results
 
+phase="initial setup"
+log_dir="app/build/outputs/androidTest-results"
+rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log"
+
 smoke_diagnostics() {
   local status=$?
-  local failed_command=${BASH_COMMAND}
   trap - EXIT
   if ((status != 0)); then
-    echo "::error title=DeviceSmoke::Runtime smoke exited with status ${status}; last command: ${failed_command}"
+    echo "::error title=DeviceSmoke::Device tests exited with status ${status} during ${phase}."
     adb devices -l || true
     adb shell getconf PAGE_SIZE || true
-    adb logcat -d -t 1000 > app/build/outputs/androidTest-results/emulator-logcat.txt || true
-    if [[ -s app/build/outputs/androidTest-results/emulator-logcat.txt ]]; then
-      python3 - app/build/outputs/androidTest-results/emulator-logcat.txt <<'PY'
-import sys
-from pathlib import Path
-lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
-interesting = [line for line in lines if any(token in line for token in ("FATAL EXCEPTION", "AndroidRuntime", "linker", "libc", "INSTALL_FAILED", "avc: denied"))]
-for i in range(0, min(len(interesting), 40), 8):
-    chunk = " | ".join(interesting[i:i + 8])
-    print(f"::error title=RuntimeDiagnostics::{chunk[:1200]}")
-PY
-    fi
+    # Capture the whole available buffer, not just the last 1000 often-noisy lines.
+    adb logcat -d -v threadtime > "${log_dir}/emulator-logcat.txt" || true
+    python3 .github/scripts/device_test_diagnostics.py \
+      --reports "${log_dir}/connected" \
+      --gradle-log "${log_dir}/device-test.log" \
+      --logcat "${log_dir}/emulator-logcat.txt" || true
   fi
   exit "${status}"
 }
@@ -30,6 +27,7 @@ trap smoke_diagnostics EXIT
 
 echo "Starting Android device tests; REQUIRE_16KB_PAGE_SIZE=${REQUIRE_16KB_PAGE_SIZE:-false}; REQUIRE_VERIFIED_NNUE=${REQUIRE_VERIFIED_NNUE:-false}"
 
+phase="page-size verification"
 if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
   page_size=$(adb shell getconf PAGE_SIZE | tr -d '\r')
   if [[ "$page_size" != "16384" ]]; then
@@ -39,6 +37,7 @@ if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
   echo "Verified Android runtime page size: ${page_size} bytes"
 fi
 
+phase="NNUE pre-staging"
 net_name="${NNUE_NET_NAME:-nn-1a298aa575a0.nnue}"
 cached_net="/tmp/nnue-cache/${net_name}"
 debug_apk=$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" | head -n 1 || true)
@@ -85,36 +84,17 @@ elif [[ -n "${debug_apk}" && -f "${cached_net}" ]]; then
   fi
 fi
 
+phase="instrumentation"
 set +e
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 \
   --no-daemon --stacktrace --warning-mode=all \
-  -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/device-test.log
+  -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee "${log_dir}/device-test.log"
 status=${PIPESTATUS[0]}
 set -e
 
 if [[ "${status}" -ne 0 ]]; then
-  adb logcat -d -t 1000 > app/build/outputs/androidTest-results/emulator-logcat.txt || true
-  python3 - /tmp/device-test.log <<'PY'
-import sys
-lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
-tail = " | ".join(l.strip() for l in lines[-35:] if l.strip())
-if tail:
-    print(f"::error title=DeviceTestGradle::{tail[:1200]}")
-PY
-  python3 - <<'PY'
-from pathlib import Path
-import xml.etree.ElementTree as ET
-reports = list(Path('app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml'))
-for report in reports:
-    for case in ET.parse(report).iter('testcase'):
-        for problem in [*case.findall('failure'), *case.findall('error')]:
-            detail = (problem.text or problem.get('message') or '').strip()
-            excerpt = ' | '.join(detail.splitlines()[:12])[:1200]
-            message = f"{case.get('classname')}.{case.get('name')}: {excerpt}"
-            escaped = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-            print(f'::error title=AndroidDeviceTest::{escaped}')
-PY
   exit "${status}"
 fi
 
+phase="JUnit result verification"
 python3 .github/scripts/verify_test_results.py app/build/outputs/androidTest-results/connected

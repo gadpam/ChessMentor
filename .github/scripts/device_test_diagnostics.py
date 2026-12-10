@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Expose bounded, actionable device-test diagnostics in CI annotations.
+
+Artifacts remain the source for full logs; these excerpts do not determine whether
+an instrumentation run passed or why a process died.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+def annotation(title: str, message: str) -> str:
+    # Escape GitHub workflow commands, and bound each annotation independently.
+    message = message[:1800].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+    return f'::error title={title}::{message}'
+
+
+def report_diagnostics(directory: Path) -> list[str]:
+    reports = sorted(directory.rglob('TEST-*.xml')) if directory.exists() else []
+    if not reports:
+        return [annotation('AndroidDeviceTest', 'No JUnit device reports found.')]
+    result = []
+    for report in reports:
+        try:
+            root = ET.parse(report).getroot()
+        except (ET.ParseError, OSError) as exc:
+            result.append(annotation('AndroidDeviceTest', f'Cannot read {report}: {exc}'))
+            continue
+        for case in root.iter('testcase'):
+            for problem in list(case.findall('failure')) + list(case.findall('error')):
+                # AGP reports may use the message attribute, element text, or both.
+                attribute = (problem.get('message') or '').strip()
+                body = ''.join(problem.itertext()).strip()
+                parts = [attribute] if attribute else []
+                if body and body != attribute:
+                    parts.append(body)
+                detail = '\n'.join(parts) or '(no failure detail in XML; inspect instrumentation and logcat)'
+                name = f"{case.get('classname', '?')}.{case.get('name', '?')}"
+                result.append(annotation('AndroidDeviceTest', f'{name}: {detail}'))
+    if not result:
+        result.append(annotation('AndroidDeviceTest', 'JUnit reports contain no failure or error details; inspect instrumentation and logcat.'))
+    return result[:15]
+
+
+# Avoid broad words like "libc" or "linker" which include ordinary loader chatter.
+LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process .* has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*crash', re.I)
+GRADLE_FAILURE = re.compile(r'INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS: (?:stack|shortMsg|longMsg)|TestRunner.*(?:failed|error|crash)|Process crashed|Process .* crashed|Test run failed|Test failed to run|Unable to find instrumentation|device .*offline', re.I)
+
+
+def log_diagnostics(path: Path, pattern: re.Pattern[str], title: str, limit: int = 10) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return [annotation(title, f'Cannot read {path}: {exc}')]
+    # Prefer the most recent events and keep each line separate to prevent one
+    # noisy line from truncating unrelated crashes.
+    matches = [line.strip() for line in lines if pattern.search(line)]
+    return [annotation(title, line) for line in matches[-limit:]]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--reports', type=Path, required=True)
+    parser.add_argument('--gradle-log', type=Path, required=True)
+    parser.add_argument('--logcat', type=Path, required=True)
+    args = parser.parse_args()
+    for line in (report_diagnostics(args.reports)
+                 + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure')
+                 + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')):
+        print(line)
+
+
+if __name__ == '__main__':
+    main()

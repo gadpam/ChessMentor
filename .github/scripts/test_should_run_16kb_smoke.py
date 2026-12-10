@@ -18,6 +18,8 @@ class ShouldRun16KbSmokeTest(unittest.TestCase):
             "app/build.gradle.kts",
             "app/src/main/AndroidManifest.xml",
             ".github/scripts/fetch-nnue.sh",
+            ".github/scripts/run-device-tests.sh",
+            ".github/scripts/device_test_diagnostics.py",
             ".github/scripts/verify_native_elf.py",
             "gradle/libs.versions.toml",
             "gradle/wrapper/gradle-wrapper.properties",

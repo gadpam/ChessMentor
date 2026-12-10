@@ -1,0 +1,138 @@
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from device_test_diagnostics import (
+    GRADLE_FAILURE, LOGCAT_CRASH, annotation, log_diagnostics, report_diagnostics,
+)
+
+
+class DeviceDiagnosticsTest(unittest.TestCase):
+    def test_failure_attributes_text_whitespace_and_missing_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'TEST-device.xml').write_text(
+                '<testsuite><testcase classname="C" name="attribute">'
+                '<failure message="actual failure 100%">  </failure></testcase>'
+                '<testcase classname="C" name="body"><error message="error type">'
+                'stack line 1\nstack line 2</error></testcase>'
+                '<testcase classname="C" name="empty"><failure/></testcase></testsuite>',
+                encoding='utf-8',
+            )
+            output = report_diagnostics(root)
+            self.assertEqual(3, len(output))
+            self.assertIn('C.attribute: actual failure 100%25', output[0])
+            self.assertIn('error type%0Astack line 1%0Astack line 2', output[1])
+            self.assertIn('no failure detail in XML', output[2])
+
+    def test_missing_malformed_and_nonfailure_reports_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIn('No JUnit', report_diagnostics(root)[0])
+            (root / 'TEST-a.xml').write_text('<bad', encoding='utf-8')
+            (root / 'TEST-b.xml').write_text('<testsuite/>', encoding='utf-8')
+            self.assertIn('Cannot read', report_diagnostics(root)[0])
+            (root / 'TEST-a.xml').unlink()
+            self.assertIn('no failure or error details', report_diagnostics(root)[0])
+
+    def test_focused_log_lines_are_independent_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'log.txt'
+            path.write_text('nativeloader: libc.so linker ok\n'
+                            'Fatal signal 11 in system_server\n'
+                            'FATAL EXCEPTION: worker\n'
+                            'Test run failed: process crashed\n', encoding='utf-8')
+            crash = log_diagnostics(path, LOGCAT_CRASH, 'RuntimeCrash')
+            self.assertEqual(2, len(crash))
+            self.assertIn('system_server', crash[0])
+            self.assertEqual(1, len(log_diagnostics(path, GRADLE_FAILURE, 'InstrumentationFailure')))
+            self.assertLess(len(annotation('Test', 'x' * 3000)), 2000)
+
+    def test_shell_keeps_gradle_failure_and_emits_diagnostics(self):
+        scripts = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / '.github/scripts'
+            target.mkdir(parents=True)
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py'):
+                shutil.copy(scripts / name, target / name)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            adb = bindir / 'adb'
+            adb.write_text('#!/bin/sh\n'
+                           'case "$1" in logcat) echo "Fatal signal 11 in system_server";; '
+                           'shell) echo 16384;; devices) echo devices;; esac\n', encoding='utf-8')
+            adb.chmod(0o755)
+            gradle = root / 'gradlew'
+            gradle.write_text('#!/bin/sh\n'
+                              'mkdir -p app/build/outputs/androidTest-results/connected\n'
+                              'echo \'<testsuite><testcase classname="C" name="t">'
+                              '<failure message="real failure"> </failure></testcase></testsuite>\' '
+                              '> app/build/outputs/androidTest-results/connected/TEST-fail.xml\n'
+                              'echo "Test run failed: process crashed"\nexit 7\n', encoding='utf-8')
+            gradle.chmod(0o755)
+            env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', REQUIRE_16KB_PAGE_SIZE='true',
+                       REQUIRE_VERIFIED_NNUE='false')
+            run = subprocess.run(['bash', str(target / 'run-device-tests.sh')], cwd=root,
+                                 env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(7, run.returncode, run.stdout + run.stderr)
+            self.assertIn('during instrumentation', run.stdout)
+            self.assertIn('C.t: real failure', run.stdout)
+            self.assertIn('RuntimeCrash::Fatal signal 11', run.stdout)
+            self.assertIn('InstrumentationFailure::Test run failed', run.stdout)
+            self.assertTrue((root / 'app/build/outputs/androidTest-results/device-test.log').is_file())
+
+    def test_successful_gradle_still_requires_valid_junit_reports(self):
+        scripts = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / '.github/scripts'
+            target.mkdir(parents=True)
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'verify_test_results.py'):
+                shutil.copy(scripts / name, target / name)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            adb = bindir / 'adb'
+            adb.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            adb.chmod(0o755)
+            gradle = root / 'gradlew'
+            gradle.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            gradle.chmod(0o755)
+            env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', REQUIRE_16KB_PAGE_SIZE='false',
+                       REQUIRE_VERIFIED_NNUE='false')
+            command = ['bash', str(target / 'run-device-tests.sh')]
+            missing = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, missing.returncode)
+            self.assertIn('during JUnit result verification', missing.stdout)
+            reports = root / 'app/build/outputs/androidTest-results/connected'
+            reports.mkdir(parents=True)
+            (reports / 'TEST-ok.xml').write_text('<testsuite tests="1" failures="0" errors="0"/>', encoding='utf-8')
+            passed = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(0, passed.returncode, passed.stdout + passed.stderr)
+
+    def test_shell_page_size_failure_remains_failure(self):
+        scripts = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / '.github/scripts'
+            target.mkdir(parents=True)
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py'):
+                shutil.copy(scripts / name, target / name)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            adb = bindir / 'adb'
+            adb.write_text('#!/bin/sh\n[ "$1" = shell ] && echo 4096\nexit 0\n', encoding='utf-8')
+            adb.chmod(0o755)
+            env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', REQUIRE_16KB_PAGE_SIZE='true')
+            run = subprocess.run(['bash', str(target / 'run-device-tests.sh')], cwd=root,
+                                 env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(0, run.returncode)
+            self.assertIn('during page-size verification', run.stdout)
+            self.assertIn('Expected a 16 KB page-size device', run.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
