@@ -47,6 +47,28 @@ class TrainingFeedbackTest {
         ui.onNodeWithText("Попробуйте ещё раз").assertIsDisplayed()
     }
 
+    @Test fun explanationClockLeaseEndsOnClosePauseAndRemovalButNotAfterSolve() {
+        var state by mutableStateOf(TrainingUiState(hasActiveExercise = true, feedbackMessage = "Пояснение"))
+        var visible by mutableStateOf(true)
+        var starts = 0
+        var ends = 0
+        ui.setContent {
+            if (visible) UnifiedFeedbackPanel(state, onReviewStart = { ++starts; starts.toLong() }, onReviewEnd = { ends++ })
+        }
+        ui.onNodeWithText("Пояснение").performClick()
+        ui.runOnIdle { assertEquals(1, starts); assertEquals(0, ends) }
+        ui.onNodeWithText("К доске").performClick()
+        ui.runOnIdle { assertEquals(1, ends) }
+        ui.onNodeWithText("Пояснение").performClick()
+        ui.runOnIdle { assertEquals(2, starts); state = state.copy(isPaused = true, isInputLocked = true) }
+        ui.runOnIdle { assertEquals(2, ends); state = state.copy(isPaused = false, isInputLocked = false) }
+        ui.onNodeWithText("Пояснение").performClick()
+        ui.runOnIdle { assertEquals(3, starts); visible = false }
+        ui.runOnIdle { assertEquals(3, ends); state = state.copy(isSolved = true); visible = true }
+        ui.onNodeWithText("Пояснение").performClick()
+        ui.runOnIdle { assertEquals(3, starts); assertEquals(3, ends) }
+    }
+
     @Test fun verifiedOpponentMateAppearsOnlyInRequestedDetailsAndClosesOnTaskChange() {
         val line = "1... a6 2. a3 e5 3. g4 Qh4#"
         val evidence = requireNotNull(verifiedMateResponse(
@@ -107,11 +129,16 @@ class TrainingFeedbackTest {
             currentMistakeAnalysis = analysis, hintLevel = HintLevel.PIECE_HIGHLIGHT,
             sessionStats = SessionStats(failed = 1), lastRatingDelta = -5
         ))
-        ui.setContent { UnifiedFeedbackPanel(state) }
+        var starts = 0
+        var ends = 0
+        ui.setContent {
+            UnifiedFeedbackPanel(state, onReviewStart = { ++starts; starts.toLong() }, onReviewEnd = { ends++ })
+        }
         ui.onNodeWithText("Посмотреть вариант на доске").assertDoesNotExist()
         ui.onNodeWithText("Попробуйте ещё раз").performClick()
         ui.onNodeWithText("Посмотреть вариант на доске").performScrollTo().performClick()
         ui.onNodeWithText("Шаг 0 из 5: Старт").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, starts); assertEquals(0, ends) }
         ui.onNodeWithContentDescription("f3: белая пешка", substring = true).assertExists()
         ui.onNodeWithContentDescription("Назад по варианту").assertIsNotEnabled()
         ui.onNodeWithContentDescription("Вперёд по варианту").performScrollTo().performClick()
@@ -132,6 +159,7 @@ class TrainingFeedbackTest {
         ui.runOnIdle { state = state.copy(isLoading = true, currentMistakeAnalysis = null) }
         ui.onNodeWithText("Проверенный вариант").assertDoesNotExist()
         ui.onNodeWithText("Попробуйте ещё раз").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, starts); assertEquals(1, ends) }
     }
 
     @Test fun brokenMateEvidenceDoesNotOfferBoardReview() {

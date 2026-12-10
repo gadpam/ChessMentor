@@ -1243,4 +1243,104 @@ class TrainingRetryTest {
             container.userRepository.deleteById(uid)
         }
     }
+    @Test fun explanationReviewClockOverlapsPauseAndIgnoresStaleDisposal() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "ReviewClock", email = "reviewclock${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val vm = TrainingViewModel(container)
+        fun field(name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        fun getLong(name: String) = field(name).getLong(vm)
+        fun elapsed(now: Long): Int = vm.javaClass.getDeclaredMethod("effectiveElapsedSeconds", Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(vm, now) as Int
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                field("startTime").setLong(vm, 1_000L)
+                field("plyTurnStartedAt").setLong(vm, 1_500L)
+                val snapshot = vm.uiState.value
+                val first = requireNotNull(vm.beginExplanationReview(snapshot, 4_000L))
+                assertEquals(3, elapsed(9_000L))
+                vm.onPauseTraining(6_000L)
+                vm.endExplanationReview(first, 8_000L)
+                assertEquals(3, elapsed(10_000L))
+                vm.onResumeTraining(11_000L)
+                assertEquals(8_000L, getLong("startTime"))
+                assertEquals(8_500L, getLong("plyTurnStartedAt"))
+                assertEquals(5, elapsed(13_000L))
+
+                val second = requireNotNull(vm.beginExplanationReview(vm.uiState.value, 14_000L))
+                vm.onPauseTraining(15_000L)
+                vm.onResumeTraining(17_000L) // Review still owns the clock.
+                assertEquals(6, elapsed(18_000L))
+                vm.endExplanationReview(second, 19_000L)
+                assertEquals(13_000L, getLong("startTime"))
+                assertEquals(13_500L, getLong("plyTurnStartedAt"))
+                assertEquals(7, elapsed(20_000L))
+                assertEquals(null, vm.beginExplanationReview(snapshot, 20_000L)) // stale UI snapshot
+
+                val stale = requireNotNull(vm.beginExplanationReview(vm.uiState.value, 21_000L))
+                vm.onSkipExercise()
+                val newStart = getLong("startTime")
+                vm.endExplanationReview(stale, 99_000L)
+                assertEquals(newStart, getLong("startTime"))
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun reviewedTimeIsExcludedFromSavedAttemptAndFirstMoveThinkTime() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "ReviewSave", email = "reviewsave${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val vm = TrainingViewModel(container)
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                val now = System.currentTimeMillis()
+                for (name in listOf("startTime", "plyTurnStartedAt")) {
+                    vm.javaClass.getDeclaredField(name).apply { isAccessible = true }.setLong(vm, now - 70_000L)
+                }
+                val token = requireNotNull(vm.beginExplanationReview(vm.uiState.value, now - 60_000L))
+                // An attempted training move while the dialog owns the clock is ignored.
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+                assertFalse(vm.uiState.value.isSolved)
+                vm.endExplanationReview(token, now)
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+            }
+            val saved = withTimeout(15_000L) {
+                var attempts = repo.getAttemptsByUserId(uid)
+                while (attempts.isEmpty()) { delay(20); attempts = repo.getAttemptsByUserId(uid) }
+                attempts.single()
+            }
+            assertTrue(saved.solved)
+            assertTrue(saved.timeSpentSeconds in 10..15)
+            assertTrue(requireNotNull(AttemptMetadata.extractFirstMoveThinkMs(saved)) in 10_000L..15_000L)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
 }

@@ -227,6 +227,8 @@ class TrainingViewModel(
     private var startTime: Long = 0
     private var plyTurnStartedAt: Long = 0
     private var pauseStartedAt: Long? = null
+    private var explanationReviewToken: Long? = null
+    private var nextExplanationReviewToken = 0L
     private var firstMoveThinkTimeMs: Long? = null
     private var currentPlyThinkTimeMs: Long? = null
     private var attemptMistakeCount: Int = 0
@@ -640,6 +642,8 @@ class TrainingViewModel(
                 currentJob?.cancel()
                 analysisJob?.cancel()
                 currentExercise = null
+                explanationReviewToken = null
+                pauseStartedAt = null
                 val summary = TrainingSessionPlanner.buildSessionSummary(
                     totalExercises = total,
                     cleanFirstTryCount = smartSessionCleanCount,
@@ -702,11 +706,33 @@ class TrainingViewModel(
     }
 
     private fun resumeClockAdjustment(nowMs: Long = System.currentTimeMillis()) {
+        if (explanationReviewToken != null) return
         val pausedAt = pauseStartedAt ?: return
         pauseStartedAt = null
         val pausedDelta = (nowMs - pausedAt).coerceAtLeast(0L)
         startTime = TrainingPauseClock.adjustStartAfterResume(startTime, pausedAt, nowMs)
         plyTurnStartedAt += pausedDelta
+    }
+
+    /** Suspend calculation only while an active, playable exercise's explanation is open.
+     * Tokens make a delayed Compose disposal harmless after an exercise change.
+     */
+    internal fun beginExplanationReview(expectedState: TrainingUiState, nowMs: Long = System.currentTimeMillis()): Long? {
+        val state = _uiState.value
+        if (state !== expectedState || explanationReviewToken != null || state.isLoading ||
+            !state.hasActiveExercise || state.isSolved || state.isSolutionRevealed || state.isPaused ||
+            state.isInputLocked || state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable
+        ) return null
+        val token = ++nextExplanationReviewToken
+        explanationReviewToken = token
+        if (pauseStartedAt == null) pauseStartedAt = nowMs
+        return token
+    }
+
+    internal fun endExplanationReview(token: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (explanationReviewToken != token) return
+        explanationReviewToken = null
+        if (!_uiState.value.isPaused) resumeClockAdjustment(nowMs)
     }
 
     private fun effectiveElapsedSeconds(nowMs: Long = System.currentTimeMillis()): Int {
@@ -739,8 +765,8 @@ class TrainingViewModel(
      */
     fun onResumeTraining(nowMs: Long = System.currentTimeMillis()) {
         val state = _uiState.value
-        resumeClockAdjustment(nowMs)
         if (!state.isPaused) return
+        resumeClockAdjustment(nowMs)
         val keepLocked = state.isLoading || state.isSolved || state.isSolutionRevealed ||
             state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable
         _uiState.value = state.copy(
@@ -1124,6 +1150,7 @@ class TrainingViewModel(
         startTime = now
         plyTurnStartedAt = now
         pauseStartedAt = null
+        explanationReviewToken = null
         firstMoveThinkTimeMs = null
         currentPlyThinkTimeMs = null
         positionBeforePlayerMove = ""
@@ -1398,7 +1425,7 @@ class TrainingViewModel(
             return
         }
 
-        if (state.isInputLocked || state.isSolved || state.isSolutionRevealed) {
+        if (explanationReviewToken != null || state.isInputLocked || state.isSolved || state.isSolutionRevealed) {
             return
         }
         if (state.board.sideToMove != state.playerSide) return
@@ -2719,6 +2746,8 @@ class TrainingViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        explanationReviewToken = null
+        pauseStartedAt = null
         currentJob?.cancel()
         generationJob?.cancel()
         analysisJob?.cancel()

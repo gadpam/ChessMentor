@@ -602,7 +602,12 @@ fun TrainingScreen(
                                         SmartSessionProgressBar(uiState = uiState)
                                     }
                                     ExerciseMetaStrip(uiState = uiState)
-                                    UnifiedFeedbackPanel(uiState = uiState, boardTheme = boardTheme)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -626,7 +631,12 @@ fun TrainingScreen(
                                         .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    UnifiedFeedbackPanel(uiState = uiState, boardTheme = boardTheme)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -654,7 +664,12 @@ fun TrainingScreen(
                                         .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    UnifiedFeedbackPanel(uiState = uiState, boardTheme = boardTheme)
+                                    UnifiedFeedbackPanel(
+                                        uiState = uiState,
+                                        boardTheme = boardTheme,
+                                        onReviewStart = { viewModel.beginExplanationReview(it) },
+                                        onReviewEnd = { viewModel.endExplanationReview(it) }
+                                    )
                                 }
                             }
                         }
@@ -1113,7 +1128,12 @@ private fun ExerciseMetaStrip(uiState: TrainingUiState) {
 
 
 @Composable
-internal fun UnifiedFeedbackPanel(uiState: TrainingUiState, boardTheme: BoardTheme = BoardThemes.Classic) {
+internal fun UnifiedFeedbackPanel(
+    uiState: TrainingUiState,
+    boardTheme: BoardTheme = BoardThemes.Classic,
+    onReviewStart: (TrainingUiState) -> Long? = { null },
+    onReviewEnd: (Long) -> Unit = {}
+) {
     val analysis = uiState.currentMistakeAnalysis
     val isFinished = uiState.isSolved || uiState.isSolutionRevealed
     val isErrorNow = !isFinished &&
@@ -1158,6 +1178,20 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState, boardTheme: BoardThe
         uiState.nextReviewNote.takeIf { isFinished && !uiState.isFreeAnalysisMode }
     ).filter { it.isNotBlank() }
     if (details.isEmpty()) return
+
+    // One lease covers both the details dialog and its separate read-only board.
+    // The timer is not suspended for finished positions or while a move is being checked.
+    val suspendClock = showDetails && uiState.hasActiveExercise && !isFinished &&
+        !uiState.isLoading && !uiState.isPaused && !uiState.isInputLocked &&
+        !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment && !uiState.checkUnavailable
+    val currentReviewStart by rememberUpdatedState(onReviewStart)
+    val currentReviewEnd by rememberUpdatedState(onReviewEnd)
+    if (suspendClock) {
+        DisposableEffect(uiState) {
+            val token = currentReviewStart(uiState)
+            onDispose { if (token != null) currentReviewEnd(token) }
+        }
+    }
 
     val headline = details.first().substringBefore('\n')
     val containerColor = when {
