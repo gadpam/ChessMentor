@@ -6,6 +6,9 @@ gradle.projectsEvaluated {
     if (appProject == null) {
         throw new GradleException('Cannot prefetch Android test dependencies: :app is missing')
     }
+    // AGP registers the UTP configurations lazily while configuring this task.
+    // Realize its provider without executing it or adding it as a dependency.
+    appProject.tasks.named('connectedDebugAndroidTest').get()
     appProject.tasks.register('ciPrefetchAndroidTestDependencies') {
         group = 'verification'
         description = 'Resolve AGP Unified Test Platform artifacts without executing device tests'

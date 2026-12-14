@@ -479,8 +479,15 @@ jobs:
               emitted += 1
               if emitted >= 30: break
           if emitted == 0:
-              tail = " | ".join(l.strip() for l in log.splitlines()[-30:] if l.strip())
-              print(f"::error title=DeviceBuild::{tail[:1200]}")
+              sys.path.insert(0, '.github/scripts')
+              from pathlib import Path
+              from device_test_diagnostics import gradle_failure_context
+              summaries = gradle_failure_context(Path(sys.argv[1]))
+              for summary in summaries:
+                  print(summary)
+              if not summaries:
+                  tail = " | ".join(l.strip() for l in log.splitlines()[-30:] if l.strip())
+                  print(f"::error title=DeviceBuild::{tail[:1200]}")
           PY
             exit $STATUS
           }
