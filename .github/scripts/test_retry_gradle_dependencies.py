@@ -52,6 +52,16 @@ class RetryGradleDependenciesTest(unittest.TestCase):
         self.assertEqual((11, True), result)
         self.assertIn("Received status code 429", output.getvalue())
 
+    def test_failure_summary_is_repeated_after_stacktrace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "fake-gradle"
+            executable.write_text('#!/bin/sh\nprintf "* What went wrong:\nExecution failed for task prefetch.\n> Exact cause\n\n* Try:\nstacktrace tail\n"\nexit 1\n')
+            executable.chmod(0o755)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                result = retry.execute([str(executable)])
+        self.assertEqual((1, False), result)
+        self.assertIn("Pre-device Gradle failure summary:\nExecution failed for task prefetch.\n> Exact cause", output.getvalue())
+
     def test_missing_command_and_connected_test_are_rejected(self):
         for command in ([], ["./gradlew", ":app:connectedDebugAndroidTest"],
                         [*retry.PRE_DEVICE_COMMAND, ":app:connectedCheck"]):

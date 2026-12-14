@@ -34,13 +34,26 @@ def execute(command: Sequence[str]) -> tuple[int, bool]:
         print(f"Cannot start pre-device build: {error}", file=sys.stderr, flush=True)
         return 127, False
     rate_limited = False
+    failure_summary: list[str] = []
+    collecting_failure = False
     assert process.stdout is not None
     with process.stdout:
         for line in process.stdout:
             print(line, end="", flush=True)
             if RATE_LIMIT_MESSAGE in line:
                 rate_limited = True
+            if line.strip() == "* What went wrong:":
+                failure_summary = []
+                collecting_failure = True
+            elif collecting_failure and line.startswith(("* Try:", "* Exception is:")):
+                collecting_failure = False
+            elif collecting_failure and line.strip() and len(failure_summary) < 12:
+                failure_summary.append(line.strip()[:500])
     code = process.wait()
+    if code != 0 and failure_summary:
+        print("Pre-device Gradle failure summary:", flush=True)
+        for line in failure_summary:
+            print(line, flush=True)
     return (128 - code if code < 0 else code), rate_limited
 
 
