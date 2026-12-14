@@ -462,7 +462,11 @@ jobs:
           ORG_GRADLE_PROJECT_releaseVersionCode: ${{ inputs.version_code || '1' }}
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Pandroid.injected.build.abi=x86_64 --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/gradle-device-build.log || {
+          python3 .github/scripts/retry-gradle-dependencies.py ./gradlew \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:ciPrefetchAndroidTestDependencies \
+            --init-script .github/scripts/prefetch-android-test-deps.gradle \
+            -Pandroid.injected.build.abi=x86_64 --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/gradle-device-build.log || {
             STATUS=$?
             python3 - /tmp/gradle-device-build.log "$GITHUB_WORKSPACE" <<'PY'
           import re, sys
@@ -561,7 +565,9 @@ jobs:
       - name: Build app and instrumentation APKs
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+          python3 .github/scripts/retry-gradle-dependencies.py ./gradlew \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:ciPrefetchAndroidTestDependencies \
+            --init-script .github/scripts/prefetch-android-test-deps.gradle \
             --no-daemon --stacktrace --warning-mode=all \
             -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/gradle-16kb-build.log || {
               status=$?

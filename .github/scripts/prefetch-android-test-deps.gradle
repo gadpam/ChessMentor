@@ -1,0 +1,25 @@
+// Resolve the AGP Unified Test Platform configurations before starting an emulator.
+// They are normally resolved only when connectedDebugAndroidTest begins, too late
+// to distinguish a repository outage from a device or test failure.
+gradle.projectsEvaluated {
+    def appProject = gradle.rootProject.findProject(':app')
+    if (appProject == null) {
+        throw new GradleException('Cannot prefetch Android test dependencies: :app is missing')
+    }
+    appProject.tasks.register('ciPrefetchAndroidTestDependencies') {
+        group = 'verification'
+        description = 'Resolve AGP Unified Test Platform artifacts without executing device tests'
+        doLast {
+            def configurations = appProject.configurations.findAll {
+                it.canBeResolved && it.name.startsWith('_internal-unified-test-platform-')
+            }.sort { it.name }
+            if (configurations.isEmpty()) {
+                throw new GradleException('No resolvable AGP Unified Test Platform configurations found; review CI prefetch after the toolchain change')
+            }
+            configurations.each { configuration ->
+                println("Prefetching ${configuration.name}")
+                configuration.resolve()
+            }
+        }
+    }
+}
