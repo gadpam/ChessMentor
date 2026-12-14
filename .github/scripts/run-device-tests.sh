@@ -5,7 +5,18 @@ mkdir -p app/build/outputs/androidTest-results
 
 phase="initial setup"
 log_dir="app/build/outputs/androidTest-results"
-rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log" "${log_dir}/app-exit-info.txt"
+rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log" "${log_dir}/app-exit-info.txt" \
+  "${log_dir}/memory-before.txt" "${log_dir}/memory-after-failure.txt"
+
+capture_memory() {
+  local destination=$1
+  {
+    echo "Host memory (sampled at $(date -u +%FT%TZ)):"
+    free -m || true
+    echo "Android memory (same point in time, if device is reachable):"
+    timeout 15s adb shell cat /proc/meminfo || true
+  } > "$destination" 2>&1
+}
 
 smoke_diagnostics() {
   local status=$?
@@ -14,6 +25,7 @@ smoke_diagnostics() {
     echo "::error title=DeviceSmoke::Device tests exited with status ${status} during ${phase}."
     adb devices -l || true
     adb shell getconf PAGE_SIZE || true
+    capture_memory "${log_dir}/memory-after-failure.txt"
     # Capture the whole available buffer, not just the last 1000 often-noisy lines.
     adb logcat -b all -d -v threadtime > "${log_dir}/emulator-logcat.txt" || true
     # Available on newer Android; history may include exits from earlier runs.
@@ -38,6 +50,12 @@ if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
     exit 1
   fi
   echo "Verified Android runtime page size: ${page_size} bytes"
+fi
+
+capture_memory "${log_dir}/memory-before.txt"
+memory_summary=$(grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' "${log_dir}/memory-before.txt" | tr '\n' ' ' || true)
+if [[ -n "$memory_summary" ]]; then
+  echo "::notice title=AndroidMemory::Before instrumentation: ${memory_summary}"
 fi
 
 phase="NNUE pre-staging"

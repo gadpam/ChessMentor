@@ -152,6 +152,8 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertIn('InstrumentationFailure::Test run failed', run.stdout)
             self.assertIn('AppExitHistory::Historical app exit info', run.stdout)
             self.assertTrue((root / 'app/build/outputs/androidTest-results/app-exit-info.txt').is_file())
+            self.assertIn('Host memory', (root / 'app/build/outputs/androidTest-results/memory-before.txt').read_text())
+            self.assertIn('Android memory', (root / 'app/build/outputs/androidTest-results/memory-after-failure.txt').read_text())
             self.assertTrue((root / 'app/build/outputs/androidTest-results/device-test.log').is_file())
 
     def test_successful_gradle_still_requires_valid_junit_reports(self):

@@ -681,6 +681,9 @@ jobs:
           api-level: 35
           target: google_apis_ps16k
           arch: x86_64
+          # The NNUE-backed instrumentation suite can exceed the default AVD's
+          # available memory; preserve the full suite without retries or skips.
+          ram-size: 4096M
           disable-animations: true
           script: REQUIRE_16KB_PAGE_SIZE=true REQUIRE_VERIFIED_NNUE=true bash .github/scripts/run-device-tests.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
