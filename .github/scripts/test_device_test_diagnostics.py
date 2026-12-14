@@ -106,6 +106,18 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertNotIn('Run with --info', context[0])
             self.assertEqual([], gradle_failure_context(Path(tmp) / 'missing'))
 
+    def test_gradle_rate_limit_is_visible_beyond_bounded_failure_excerpt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'gradle.log'
+            path.write_text('* What went wrong:\n' + ('dependency tree\n' * 20) +
+                            "> Could not GET 'https://repo.example/junit.pom'. "
+                            'Received status code 429 from server: Too Many Requests\n'
+                            '* Try:\n', encoding='utf-8')
+            output = gradle_failure_context(path)
+            self.assertEqual(2, len(output))
+            self.assertIn('GradleRateLimit', output[1])
+            self.assertIn('429', output[1])
+
     def test_shell_keeps_gradle_failure_and_emits_diagnostics(self):
         scripts = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as tmp:

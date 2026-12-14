@@ -133,6 +133,12 @@ def gradle_failure_context(path: Path) -> list[str]:
                 excerpt.append(line.strip())
         if excerpt:
             result.append(annotation('DeviceGradleFailure', '\n'.join(excerpt)))
+    # Long dependency trees can put the actual rate-limit response beyond the
+    # bounded "What went wrong" excerpt. Preserve a few distinct occurrences.
+    rate_limits = dict.fromkeys(line.strip() for line in lines
+                                if 'Received status code 429 from server' in line)
+    for line in list(rate_limits)[-3:]:
+        result.append(annotation('GradleRateLimit', line))
     return result
 
 
