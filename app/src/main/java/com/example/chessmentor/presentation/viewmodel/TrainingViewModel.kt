@@ -46,6 +46,8 @@ import com.github.bhlangonijr.chesslib.move.Move
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
@@ -78,6 +80,7 @@ data class TrainingUiState(
     val checkUnavailable: Boolean = false,
     val isSolved: Boolean = false,
     val isSolutionRevealed: Boolean = false,
+    val isRevealingSolution: Boolean = false,
     val isLoading: Boolean = false,
     val isInitializationError: Boolean = false,
     val hasActiveExercise: Boolean = false,
@@ -196,6 +199,7 @@ private data class AttemptSnapshot(
 class TrainingViewModel(
     private val container: AppContainer,
     private val verificationEngine: ChessEngine = container.chessEngine,
+    private val attemptWriter: suspend (ExerciseAttempt) -> Unit = { container.exerciseRepository.saveAttempt(it) },
     private val clock: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
@@ -303,6 +307,7 @@ class TrainingViewModel(
     private fun resetTransientUiState(state: TrainingUiState): TrainingUiState = state.copy(
         isSolved = false,
         isSolutionRevealed = false,
+        isRevealingSolution = false,
         moveRevealedInExercise = false,
         isAnimatingPunishment = false,
         punishmentAnimationStep = 0,
@@ -776,12 +781,14 @@ class TrainingViewModel(
         if (!state.isPaused) return
         resumeClockAdjustment(nowMs)
         val keepLocked = state.isLoading || state.isSolved || state.isSolutionRevealed ||
-            state.isAnimatingIntro || state.isAnimatingPunishment || state.checkUnavailable || moveCheckClockHeld
+            state.isAnimatingIntro || state.isAnimatingPunishment || state.isRevealingSolution ||
+            state.checkUnavailable || moveCheckClockHeld
         _uiState.value = state.copy(
             isPaused = false,
             isInputLocked = keepLocked,
             feedbackMessage = when {
                 state.checkUnavailable -> "Не удалось оценить ход. Ошибка не засчитана."
+                state.isRevealingSolution -> "Показываем решение"
                 moveCheckClockHeld -> "Проверяем вариант..."
                 else -> "Продолжайте — ваш ход"
             }
@@ -809,7 +816,7 @@ class TrainingViewModel(
      */
     fun onSkipExercise() {
         val state = _uiState.value
-        if (state.isLoading || state.isAnimatingPunishment) return
+        if (state.isLoading || state.isAnimatingPunishment || state.isRevealingSolution) return
         if (state.isPaused) {
             resumeClockAdjustment()
         }
@@ -856,31 +863,60 @@ class TrainingViewModel(
      */
     fun onRevealSolution() {
         val state = _uiState.value
-        if (state.isLoading || state.isSolved || state.isSolutionRevealed || state.isAnimatingPunishment) return
-        if (!state.hasActiveExercise || targetSequence.isEmpty()) return
+        if (state.isLoading || state.isSolved || state.isSolutionRevealed || state.isRevealingSolution ||
+            state.isAnimatingPunishment || !state.hasActiveExercise || targetSequence.drop(currentMoveIndex).isEmpty()
+        ) return
+
         currentJob?.cancel()
         pendingCheck = null
         finishMoveCheckClock()
-        if (state.isPaused) {
-            resumeClockAdjustment()
-        }
+        if (state.isPaused) resumeClockAdjustment()
         maxHintUsed = HintUsage.FULL_SOLUTION
-
-        val remainingMoves = targetSequence.drop(currentMoveIndex)
-        if (remainingMoves.isEmpty()) return
-
-        val stats = state.sessionStats
         val shouldRecordFail = !failedAttemptSaved && !isCurrentDailyAlreadySolved
         if (shouldRecordFail) {
             failedAttemptSaved = true
             attemptFailed = true
         }
+        // Freeze the smart-session outcome at the user's decision, before any
+        // animation or delayed persistence can affect its recorded duration.
+        finalizeCurrentSessionExerciseIfNeeded()
+        val attemptSnapshot = if (shouldRecordFail) captureAttemptSnapshot() else null
+        if (shouldRecordFail) scheduleInterleavedReinforcement(null)
+        _uiState.value = state.copy(
+            isPaused = false,
+            isRevealingSolution = true,
+            isInputLocked = true,
+            checkUnavailable = false,
+            lastRatingDelta = if (shouldRecordFail) 0 else state.lastRatingDelta,
+            sessionStats = state.sessionStats.copy(
+                failed = if (shouldRecordFail) state.sessionStats.failed + 1 else state.sessionStats.failed,
+                currentStreak = 0
+            ),
+            sessionFailedCount = if (state.mode is TrainingMode.SmartSession) smartSessionFailedCount else state.sessionFailedCount,
+            sessionStepStatuses = if (state.mode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else state.sessionStepStatuses,
+            feedbackMessage = "Показываем решение"
+        )
+
+        // This write owns a frozen snapshot and is not a child of the animation:
+        // changing tasks or disposing the ViewModel must not cancel it.
+        val saveJob: Deferred<Boolean>? = if (attemptSnapshot != null) container.appScope.async {
+            try {
+                saveAttempt(solved = false, solutionRevealed = true, snapshot = attemptSnapshot)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to save revealed attempt", e)
+                false
+            }
+        } else null
 
         currentJob = viewModelScope.launch {
             revealRemainingSolutionSuspend(
                 headerMessage = "Показываем решение",
                 finalMessage = "Решение показано",
-                saveFailRecord = shouldRecordFail
+                saveFailRecord = false,
+                existingSaveJob = saveJob
             )
         }
     }
@@ -889,7 +925,7 @@ class TrainingViewModel(
         headerMessage: String,
         finalMessage: String,
         saveFailRecord: Boolean,
-        preservePause: Boolean = false
+        existingSaveJob: Deferred<Boolean>? = null
     ) {
         val state = _uiState.value
         val remainingMoves = targetSequence.drop(currentMoveIndex)
@@ -897,12 +933,15 @@ class TrainingViewModel(
         val simBoard = Board().apply { loadFromFen(startFen) }
         val sanNotation = buildSanLine(startFen, remainingMoves)
         val stats = state.sessionStats
+        // The automatic limit path reaches this method directly.
+        finalizeCurrentSessionExerciseIfNeeded()
 
         _uiState.value = state.copy(
             board = Board().apply { loadFromFen(startFen) },
             lastMove = lastMoveBeforePlayerMove,
             isInputLocked = true,
-            isPaused = preservePause && state.isPaused,
+            isPaused = state.isPaused,
+            isRevealingSolution = true,
             isAnimatingPunishment = false,
             punishmentAnimationStep = 0,
             checkUnavailable = false,
@@ -913,6 +952,8 @@ class TrainingViewModel(
             currentMistakeAnalysis = null,
             showBetterMoveHint = false,
             lastRatingDelta = if (saveFailRecord) 0 else state.lastRatingDelta,
+            sessionFailedCount = if (state.mode is TrainingMode.SmartSession) smartSessionFailedCount else state.sessionFailedCount,
+            sessionStepStatuses = if (state.mode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else state.sessionStepStatuses,
             sessionStats = stats.copy(
                 failed = if (saveFailRecord) stats.failed + 1 else stats.failed,
                 currentStreak = 0
@@ -920,6 +961,15 @@ class TrainingViewModel(
             feedbackMessage = headerMessage
         )
 
+        if (existingSaveJob != null) {
+            if (existingSaveJob.await()) {
+                completedRatedSittings++
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
+                )
+            }
+        }
         if (saveFailRecord) {
             runCatching {
                 saveAttempt(solved = false, solutionRevealed = true)
@@ -967,6 +1017,7 @@ class TrainingViewModel(
 
         _uiState.value = _uiState.value.copy(
             isSolutionRevealed = true,
+            isRevealingSolution = false,
             isInputLocked = true,
             isAnimatingPunishment = false,
             isFreeAnalysisMode = false,
@@ -1249,6 +1300,7 @@ class TrainingViewModel(
             hintLevel = HintLevel.NONE,
             isSolved = false,
             isSolutionRevealed = false,
+            isRevealingSolution = false,
             isAnimatingPunishment = false,
             isLoading = false,
             hasActiveExercise = true,
@@ -1429,7 +1481,9 @@ class TrainingViewModel(
 
     fun onMoveMade(move: Move) {
         val state = _uiState.value
-        if (state.isLoading || state.isAnimatingIntro || state.isAnimatingPunishment || !state.hasActiveExercise) {
+        if (state.isLoading || state.isAnimatingIntro || state.isAnimatingPunishment ||
+            state.isRevealingSolution || !state.hasActiveExercise
+        ) {
             return
         }
 
@@ -2011,8 +2065,7 @@ class TrainingViewModel(
             revealRemainingSolutionSuspend(
                 headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
                 finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
-                saveFailRecord = shouldSaveFail,
-                preservePause = true
+                saveFailRecord = shouldSaveFail
             )
         } else {
             resetToPosition(positionBeforePlayerMove, keepAnalysis = true)
@@ -2066,8 +2119,7 @@ class TrainingViewModel(
             revealRemainingSolutionSuspend(
                 headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
                 finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
-                saveFailRecord = shouldSaveFail,
-                preservePause = true
+                saveFailRecord = shouldSaveFail
             )
         } else {
             resetToPosition(fenBefore, keepAnalysis = false, explanationUnavailable = true)
@@ -2213,7 +2265,7 @@ class TrainingViewModel(
             movesMade = taggedMoves,
             attemptedAt = now
         )
-        container.exerciseRepository.saveAttempt(attempt)
+        attemptWriter(attempt)
     }
 
     /**
@@ -2275,7 +2327,7 @@ class TrainingViewModel(
 
     fun onHintClicked() {
         val state = _uiState.value
-        if (state.isSolved || state.isSolutionRevealed || state.isInputLocked ||
+        if (state.isSolved || state.isSolutionRevealed || state.isRevealingSolution || state.isInputLocked ||
             state.isAnimatingPunishment || state.isLoading || !state.hasActiveExercise
         ) {
             return

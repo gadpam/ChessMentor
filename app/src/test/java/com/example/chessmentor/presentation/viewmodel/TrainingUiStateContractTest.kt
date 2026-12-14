@@ -15,6 +15,7 @@ class TrainingUiStateContractTest {
         assertFalse(state.isInitializationError)
         assertFalse(state.hasActiveExercise)
         assertFalse(state.isPaused)
+        assertFalse(state.isRevealingSolution)
         assertNull(state.sessionSummary)
         assertEquals(TrainingMode.All, state.mode)
     }

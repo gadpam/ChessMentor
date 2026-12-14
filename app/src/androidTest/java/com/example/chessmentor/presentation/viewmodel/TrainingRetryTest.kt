@@ -1646,4 +1646,187 @@ class TrainingRetryTest {
         }
     }
 
+    @Test fun revealingSolutionRemainsLockedAcrossPauseAndRejectsDuplicateActions() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "RevealPause", email = "revealpause${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val persisted = CompletableDeferred<Unit>()
+        val vm = TrainingViewModel(container, attemptWriter = { attempt ->
+            entered.complete(Unit)
+            release.await()
+            repo.saveAttempt(attempt)
+            persisted.complete(Unit)
+        })
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(20_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) {
+                vm.onRevealSolution()
+                assertTrue(vm.uiState.value.isRevealingSolution)
+                vm.onPauseTraining() // ON_STOP while the presentation is still pending.
+            }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.uiState.value.isPaused)
+                vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                assertTrue(vm.uiState.value.isRevealingSolution)
+                assertEquals("Показываем решение", vm.uiState.value.feedbackMessage)
+                val fenBefore = vm.uiState.value.board.fen
+                vm.onMoveMade(Move(Square.D1, Square.D8))
+                vm.onRevealSolution()
+                vm.onSkipExercise()
+                assertEquals(fenBefore, vm.uiState.value.board.fen)
+                assertTrue(vm.uiState.value.isRevealingSolution)
+                assertFalse(vm.uiState.value.isSolved)
+                release.complete(Unit)
+            }
+            withTimeout(15_000L) { persisted.await() }
+            awaitState { it.isSolutionRevealed }
+            val state = withContext(Dispatchers.Main) { vm.uiState.value }
+            assertFalse(state.isRevealingSolution)
+            assertTrue(state.isInputLocked)
+            assertEquals(1, state.sessionStats.failed)
+            val saved = repo.getAttemptsByUserId(uid).single()
+            assertFalse(saved.solved)
+            assertTrue(AttemptMetadata.isSolutionRevealed(saved))
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun revealSaveSurvivesTaskChangeAndViewModelCancellationWithoutStaleUi() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "RevealLeave", email = "revealleave${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val clock = AtomicLong(1_000L)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val persisted = CompletableDeferred<Unit>()
+        val vm = TrainingViewModel(container, attemptWriter = { attempt ->
+            entered.complete(Unit)
+            release.await()
+            repo.saveAttempt(attempt)
+            persisted.complete(Unit)
+        }, clock = { clock.get() })
+        try {
+            val savedExercise = repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) { clock.set(11_000L); vm.onRevealSolution() }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                vm.selectMode(TrainingMode.All) // cancels the old task while its save is blocked
+                assertEquals(TrainingMode.All, vm.uiState.value.mode)
+                vm.showInitializationError("Новая страница") // then leave the new page as well
+                assertFalse(vm.uiState.value.isRevealingSolution)
+                vm.viewModelScope.cancel()
+                clock.set(100_000L)
+                release.complete(Unit)
+            }
+            withTimeout(15_000L) { persisted.await() }
+            val saved = repo.getAttemptsByUserId(uid).single()
+            assertEquals(savedExercise.id, saved.exerciseId)
+            assertEquals(10, saved.timeSpentSeconds)
+            assertTrue(AttemptMetadata.isSolutionRevealed(saved))
+            withContext(Dispatchers.Main) {
+                assertEquals("Новая страница", vm.uiState.value.feedbackMessage)
+                assertFalse(vm.uiState.value.isSolutionRevealed)
+                assertFalse(vm.uiState.value.hasActiveExercise)
+            }
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun revealedSmartSessionTimeIsRecordedBeforeAnimationAndOnlyOnce() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "RevealSession", email = "revealsession${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val clock = AtomicLong(1_000L)
+        val vm = TrainingViewModel(container, clock = { clock.get() })
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(30_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        fun field(name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        try {
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.SmartSession) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro && it.sessionStepNumber == 1 }
+            withContext(Dispatchers.Main) {
+                clock.set(11_000L); vm.onRevealSolution()
+                assertTrue(vm.uiState.value.isRevealingSolution)
+                assertEquals(10, field("smartSessionTotalSeconds").getInt(vm))
+                assertEquals(1, vm.uiState.value.sessionFailedCount)
+                clock.set(131_000L)
+            }
+            awaitState { it.isSolutionRevealed }
+            withContext(Dispatchers.Main) { vm.loadNextExercise() }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && it.sessionStepNumber == 2 }
+            withContext(Dispatchers.Main) {
+                assertEquals(10, field("smartSessionTotalSeconds").getInt(vm))
+                assertEquals(1, vm.uiState.value.sessionFailedCount)
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun failedRevealWriteShowsWarningWithoutSavingFalseSuccess() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "RevealWriteFail", email = "revealwritefail${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val vm = TrainingViewModel(container, attemptWriter = { throw IllegalStateException("simulated write failure") })
+        try {
+            repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) { vm.onRevealSolution() }
+            withTimeout(20_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.isSolutionRevealed }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                assertNotNull(vm.uiState.value.saveWarningMessage)
+                assertEquals(1, vm.uiState.value.sessionStats.failed)
+                assertFalse(vm.uiState.value.isSolved)
+            }
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
 }
