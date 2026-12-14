@@ -219,10 +219,14 @@ jobs:
             exit $STATUS
           }
 
-      - name: Compile Android instrumentation tests
+      - name: Compile instrumentation and prefetch device dependencies
         run: |
           set -o pipefail
-          ./gradlew :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/gradle-androidtest.log || {
+          python3 .github/scripts/retry-gradle-dependencies.py ./gradlew \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:ciPrefetchAndroidTestDependencies \
+            --init-script .github/scripts/prefetch-android-test-deps.gradle \
+            --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" \
+            2>&1 | tee /tmp/gradle-androidtest.log || {
             STATUS=$?
             python3 - /tmp/gradle-androidtest.log "$GITHUB_WORKSPACE" <<'PY'
           import re, sys
@@ -240,6 +244,19 @@ jobs:
           PY
             exit $STATUS
           }
+
+      - name: Package same-run Gradle module dependencies
+        run: |
+          python3 .github/scripts/gradle_dependency_bundle.py pack \
+            "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules.tar.gz"
+      - name: Share module dependencies with device jobs
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: device-gradle-modules
+          path: ${{ runner.temp }}/device-gradle-modules.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
       - name: Upload test, lint & Room schema artifacts
         if: always()
@@ -421,7 +438,8 @@ jobs:
 
   room-device-test:
     name: Instrumentation & Room Device Tests
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-lint
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -456,6 +474,17 @@ jobs:
           NNUE_REQUIRED: "false"
         run: bash .github/scripts/fetch-nnue.sh
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Download same-run Gradle module dependencies
+        if: needs.test-and-lint.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: device-gradle-modules
+          path: ${{ runner.temp }}/device-gradle-modules
+      - name: Restore same-run Gradle module dependencies
+        if: needs.test-and-lint.result == 'success'
+        run: |
+          python3 .github/scripts/gradle_dependency_bundle.py restore \
+            "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules/device-gradle-modules.tar.gz"
       - name: Build application and tests before booting the emulator
         env:
           ORG_GRADLE_PROJECT_releaseVersionName: ${{ inputs.version_name || '1.0' }}
@@ -531,8 +560,8 @@ jobs:
 
   page-size-16kb-smoke:
     name: Android 16 KB page-size runtime smoke
-    needs: page-size-16kb-scope
-    if: needs.page-size-16kb-scope.outputs.run == 'true'
+    needs: [page-size-16kb-scope, test-and-lint]
+    if: ${{ !cancelled() && needs.page-size-16kb-scope.result == 'success' && needs.page-size-16kb-scope.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -569,6 +598,17 @@ jobs:
           NNUE_REQUIRED: "true"
         run: bash .github/scripts/fetch-nnue.sh
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Download same-run Gradle module dependencies
+        if: needs.test-and-lint.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: device-gradle-modules
+          path: ${{ runner.temp }}/device-gradle-modules
+      - name: Restore same-run Gradle module dependencies
+        if: needs.test-and-lint.result == 'success'
+        run: |
+          python3 .github/scripts/gradle_dependency_bundle.py restore \
+            "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules/device-gradle-modules.tar.gz"
       - name: Build app and instrumentation APKs
         run: |
           set -o pipefail

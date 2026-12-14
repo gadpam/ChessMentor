@@ -71,8 +71,10 @@ class RetryGradleDependenciesTest(unittest.TestCase):
     def test_ci_only_wraps_pre_device_build_and_prefetch(self):
         workflow = SCRIPT.parents[1] / "workflows" / "android-ci.yml"
         text = workflow.read_text(encoding="utf-8")
-        self.assertEqual(2, text.count("python3 .github/scripts/retry-gradle-dependencies.py ./gradlew"))
-        self.assertEqual(2, text.count(":app:ciPrefetchAndroidTestDependencies"))
+        self.assertEqual(3, text.count("python3 .github/scripts/retry-gradle-dependencies.py ./gradlew"))
+        self.assertEqual(3, text.count(":app:ciPrefetchAndroidTestDependencies"))
+        self.assertEqual(2, text.count("name: Download same-run Gradle module dependencies"))
+        self.assertEqual(2, text.count("name: Restore same-run Gradle module dependencies"))
         script = SCRIPT.with_name("run-device-tests.sh").read_text(encoding="utf-8")
         self.assertNotIn("retry-gradle-dependencies.py", script)
         self.assertIn(":app:connectedDebugAndroidTest", script)
