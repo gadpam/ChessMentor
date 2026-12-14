@@ -5,7 +5,7 @@ mkdir -p app/build/outputs/androidTest-results
 
 phase="initial setup"
 log_dir="app/build/outputs/androidTest-results"
-rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log"
+rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log" "${log_dir}/app-exit-info.txt"
 
 smoke_diagnostics() {
   local status=$?
@@ -16,10 +16,13 @@ smoke_diagnostics() {
     adb shell getconf PAGE_SIZE || true
     # Capture the whole available buffer, not just the last 1000 often-noisy lines.
     adb logcat -b all -d -v threadtime > "${log_dir}/emulator-logcat.txt" || true
+    # Available on newer Android; history may include exits from earlier runs.
+    adb shell dumpsys activity exit-info com.example.chessmentor > "${log_dir}/app-exit-info.txt" 2>&1 || true
     python3 .github/scripts/device_test_diagnostics.py \
       --reports "${log_dir}/connected" \
       --gradle-log "${log_dir}/device-test.log" \
-      --logcat "${log_dir}/emulator-logcat.txt" || true
+      --logcat "${log_dir}/emulator-logcat.txt" \
+      --exit-info "${log_dir}/app-exit-info.txt" || true
   fi
   exit "${status}"
 }

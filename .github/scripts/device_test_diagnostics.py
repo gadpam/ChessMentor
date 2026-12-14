@@ -47,6 +47,7 @@ def report_diagnostics(directory: Path) -> list[str]:
 
 # Avoid broad words like "libc" or "linker" which include ordinary loader chatter.
 LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*received crash request', re.I)
+MEMORY_KILL = re.compile(r'(?:lmkd|lowmemorykiller|ActivityManager).*\b(?:kill|killing|killed)\b.*(?:com\.example\.chessmentor|system_server)', re.I)
 GRADLE_FAILURE = re.compile(r'INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS: (?:stack|shortMsg|longMsg)|TestRunner.*(?:failed|error|crash)|Process crashed|Process .* crashed|Test run failed|Test failed to run|Unable to find instrumentation|device .*offline', re.I)
 
 
@@ -95,6 +96,25 @@ def native_backtraces(path: Path) -> list[str]:
     return result
 
 
+def exit_info_diagnostics(path: Path) -> list[str]:
+    """Report bounded app exit history, without attributing an exit to this run."""
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return [annotation('AppExitHistory', f'Cannot read {path}: {exc}')]
+    # New Android versions print ApplicationExitInfo records; older versions may
+    # print help or an empty response. Never treat absence as a cause or success.
+    records = [line.strip() for line in lines
+               if re.search(r'ApplicationExitInfo\s*#|\b(?:timestamp|reason|description)\s*=', line, re.I)]
+    if not records:
+        return []
+    return [annotation('AppExitHistory',
+                       'Historical app exit info; correlate timestamps before assigning a cause: ' + line)
+            for line in records[:12]]
+
+
 def gradle_failure_context(path: Path) -> list[str]:
     if not path.is_file():
         return []
@@ -121,12 +141,15 @@ def main() -> None:
     parser.add_argument('--reports', type=Path, required=True)
     parser.add_argument('--gradle-log', type=Path, required=True)
     parser.add_argument('--logcat', type=Path, required=True)
+    parser.add_argument('--exit-info', type=Path)
     args = parser.parse_args()
     for line in (report_diagnostics(args.reports)
                  + gradle_failure_context(args.gradle_log)
                  + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure')
                  + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')
-                 + native_backtraces(args.logcat)):
+                 + native_backtraces(args.logcat)
+                 + log_diagnostics(args.logcat, MEMORY_KILL, 'MemoryKill')
+                 + (exit_info_diagnostics(args.exit_info) if args.exit_info else [])):
         print(line)
 
 

@@ -7,7 +7,7 @@ import unittest
 
 from device_test_diagnostics import (
     GRADLE_FAILURE, LOGCAT_CRASH, annotation, gradle_failure_context, log_diagnostics,
-    native_backtraces, report_diagnostics,
+    native_backtraces, report_diagnostics, exit_info_diagnostics, MEMORY_KILL,
 )
 
 
@@ -75,6 +75,25 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertNotIn('/unrelated.so', output[0])
             self.assertEqual([], native_backtraces(Path(tmp) / 'missing'))
 
+    def test_exit_history_and_memory_kill_are_bounded_and_not_attributed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'exit-info'
+            path.write_text('ApplicationExitInfo #0:\n'
+                            ' timestamp=2026-01-01 reason=3 (LOW_MEMORY) description=low memory\n'
+                            'ApplicationExitInfo #1: reason=4 (CRASH)\n', encoding='utf-8')
+            output = exit_info_diagnostics(path)
+            self.assertTrue(any('LOW_MEMORY' in line for line in output))
+            self.assertTrue(all('Historical app exit info' in line for line in output))
+            path.write_text('Unknown command: exit-info\n', encoding='utf-8')
+            self.assertEqual([], exit_info_diagnostics(path))
+            self.assertEqual([], exit_info_diagnostics(root / 'missing'))
+            path.write_text("lmkd: Kill 'com.example.chessmentor' (42), reason=low memory\n"
+                            "lmkd: Kill 'com.other' (43)\n", encoding='utf-8')
+            output = log_diagnostics(path, MEMORY_KILL, 'MemoryKill')
+            self.assertEqual(1, len(output))
+            self.assertIn('com.example.chessmentor', output[0])
+
     def test_gradle_failure_context_includes_reason_not_stack_trace(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'device-test.log'
@@ -100,7 +119,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             adb = bindir / 'adb'
             adb.write_text('#!/bin/sh\n'
                            'case "$1" in logcat) echo "Fatal signal 11 in system_server";; '
-                           'shell) echo 16384;; devices) echo devices;; esac\n', encoding='utf-8')
+                           'shell) if [ \"$2\" = dumpsys ]; then echo \"ApplicationExitInfo #0: reason=3 (LOW_MEMORY)\"; else echo 16384; fi;; devices) echo devices;; esac\n', encoding='utf-8')
             adb.chmod(0o755)
             gradle = root / 'gradlew'
             gradle.write_text('#!/bin/sh\n'
@@ -119,6 +138,8 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertIn('C.t: real failure', run.stdout)
             self.assertIn('RuntimeCrash::Fatal signal 11', run.stdout)
             self.assertIn('InstrumentationFailure::Test run failed', run.stdout)
+            self.assertIn('AppExitHistory::Historical app exit info', run.stdout)
+            self.assertTrue((root / 'app/build/outputs/androidTest-results/app-exit-info.txt').is_file())
             self.assertTrue((root / 'app/build/outputs/androidTest-results/device-test.log').is_file())
 
     def test_successful_gradle_still_requires_valid_junit_reports(self):
