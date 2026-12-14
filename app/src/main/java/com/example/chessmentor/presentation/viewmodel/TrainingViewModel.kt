@@ -888,7 +888,8 @@ class TrainingViewModel(
     private suspend fun revealRemainingSolutionSuspend(
         headerMessage: String,
         finalMessage: String,
-        saveFailRecord: Boolean
+        saveFailRecord: Boolean,
+        preservePause: Boolean = false
     ) {
         val state = _uiState.value
         val remainingMoves = targetSequence.drop(currentMoveIndex)
@@ -901,7 +902,7 @@ class TrainingViewModel(
             board = Board().apply { loadFromFen(startFen) },
             lastMove = lastMoveBeforePlayerMove,
             isInputLocked = true,
-            isPaused = false,
+            isPaused = preservePause && state.isPaused,
             isAnimatingPunishment = false,
             punishmentAnimationStep = 0,
             checkUnavailable = false,
@@ -1671,8 +1672,11 @@ class TrainingViewModel(
                 handleSuccess("Отличный альтернативный ход!")
                 return
             } else {
-                finishMoveCheckClock()
+                // Keep the same clock hold through the automatic explanation and
+                // animation: the player cannot make a retry during either step.
                 handleMistakeComprehensive(fenBefore, move)
+                currentCoroutineContext().ensureActive()
+                finishMoveCheckClock()
                 return
             }
         }
@@ -2007,7 +2011,8 @@ class TrainingViewModel(
             revealRemainingSolutionSuspend(
                 headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
                 finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
-                saveFailRecord = shouldSaveFail
+                saveFailRecord = shouldSaveFail,
+                preservePause = true
             )
         } else {
             resetToPosition(positionBeforePlayerMove, keepAnalysis = true)
@@ -2061,7 +2066,8 @@ class TrainingViewModel(
             revealRemainingSolutionSuspend(
                 headerMessage = "Попытки исчерпаны ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — показываем решение",
                 finalMessage = "Превышен лимит попыток ($MAX_WRONG_ATTEMPTS_PER_PUZZLE) — разберите решение и закрепите задачу позже",
-                saveFailRecord = shouldSaveFail
+                saveFailRecord = shouldSaveFail,
+                preservePause = true
             )
         } else {
             resetToPosition(fenBefore, keepAnalysis = false, explanationUnavailable = true)
@@ -2074,7 +2080,7 @@ class TrainingViewModel(
         board.loadFromFen(fen)
 
         val prev = _uiState.value
-        val stillPaused = prev.isPaused || pauseStartedAt != null
+        val stillPaused = prev.isPaused
         val keptExplanation = if (keepAnalysis) {
             prev.currentMistakeAnalysis?.explanation
                 ?.let { cleanEvaluationText(it) }

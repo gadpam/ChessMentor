@@ -375,7 +375,8 @@ class TrainingRetryTest {
             override fun stop() = Unit
             override fun destroy() = Unit
         }
-        val vm = TrainingViewModel(container, engine)
+        val clock = AtomicLong(1_000L)
+        val vm = TrainingViewModel(container, engine) { clock.get() }
         val repo = container.exerciseRepository
         try {
             repo.saveExercise(Exercise(
@@ -394,12 +395,24 @@ class TrainingRetryTest {
                 while (!withContext(Dispatchers.Main) { vm.uiState.value.hasActiveExercise && !vm.uiState.value.isInputLocked }) delay(20)
             }
             assertEquals(null, withContext(Dispatchers.Main) { vm.uiState.value.currentMistakeAnalysis })
-            withContext(Dispatchers.Main) { vm.onMoveMade(badMove) }
+            withContext(Dispatchers.Main) { clock.set(11_000L); vm.onMoveMade(badMove) }
             withTimeout(20_000L) {
                 while (withContext(Dispatchers.Main) {
                     vm.uiState.value.currentMistakeAnalysis?.verifiedMateResponse == null ||
-                        vm.uiState.value.isInputLocked || vm.uiState.value.isAnimatingPunishment
+                        !vm.uiState.value.isAnimatingPunishment
                 }) delay(20)
+            }
+            withContext(Dispatchers.Main) { clock.set(131_000L); vm.onPauseTraining() }
+            withTimeout(20_000L) {
+                while (withContext(Dispatchers.Main) { vm.uiState.value.isAnimatingPunishment }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.uiState.value.isPaused)
+                assertTrue(vm.uiState.value.isInputLocked)
+                clock.set(151_000L); vm.onResumeTraining()
+                assertFalse(vm.uiState.value.isInputLocked)
+                assertEquals(141_000L, vm.javaClass.getDeclaredField("startTime").apply { isAccessible = true }.getLong(vm))
+                assertEquals(151_000L, vm.javaClass.getDeclaredField("plyTurnStartedAt").apply { isAccessible = true }.getLong(vm))
             }
             val state = withContext(Dispatchers.Main) { vm.uiState.value }
             val evidence = requireNotNull(state.currentMistakeAnalysis?.verifiedMateResponse)
@@ -1478,6 +1491,152 @@ class TrainingRetryTest {
             assertEquals(10_000L, AttemptMetadata.extractFirstMoveThinkMs(saved))
             assertEquals(0, AttemptMetadata.extractRetryCount(saved))
             assertEquals(2, engine.searches)
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun automaticMistakeExplanationAndPauseDoNotInflateRetryTime() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "MistakeClock", email = "mistakeclock${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val fen = "4r1k1/5pp1/7p/8/Q7/8/4RPPP/4R1K1 w - - 0 1"
+        val badMove = Move(Square.H2, Square.H3)
+        val badFen = Board().apply { loadFromFen(fen); check(doMove(badMove)) }.fen
+        val clock = AtomicLong(1_000L)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine by container.chessEngine {
+            var responseSearches = 0
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(position: String, depthLimit: Int): AnalysisLine? = when (position) {
+                fen -> AnalysisLine("e2e8", 900, null, listOf("e2e8"), depth = depthLimit)
+                badFen -> if (++responseSearches == 1) {
+                    AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depthLimit)
+                } else {
+                    entered.complete(Unit)
+                    release.await()
+                    null // Verdict already established; explanation is unavailable.
+                }
+                else -> null
+            }
+        }
+        val vm = TrainingViewModel(container, engine) { clock.get() }
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(20_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(Exercise(
+                fenPosition = fen, solutionMoves = listOf("e2e8"),
+                tacticalPattern = TacticalPattern.BACK_RANK_MATE, patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                difficultyRating = 45, theme = TacticalTheme.TACTIC, createdFrom = ExerciseSource.MISTAKE,
+                sourceGameId = gid, sourceMoveNumber = 1
+            ))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) { clock.set(11_000L); vm.onMoveMade(badMove) }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                assertEquals(1, vm.uiState.value.sessionStats.failed)
+                clock.set(31_000L); vm.onPauseTraining()
+                clock.set(91_000L); vm.onResumeTraining()
+                assertTrue(vm.uiState.value.isInputLocked)
+                clock.set(131_000L); release.complete(Unit)
+            }
+            awaitState { !it.isAnimatingPunishment && !it.isInputLocked && it.board.fen == fen }
+            withContext(Dispatchers.Main) {
+                val start = vm.javaClass.getDeclaredField("startTime").apply { isAccessible = true }.getLong(vm)
+                val ply = vm.javaClass.getDeclaredField("plyTurnStartedAt").apply { isAccessible = true }.getLong(vm)
+                assertEquals(121_000L, start)
+                assertEquals(131_000L, ply)
+                clock.set(134_000L); vm.onMoveMade(Move(Square.E2, Square.E8))
+            }
+            val attempts = withTimeout(15_000L) {
+                var result = repo.getAttemptsByUserId(uid)
+                while (result.size < 2) { delay(20); result = repo.getAttemptsByUserId(uid) }
+                result
+            }
+            val failed = attempts.single { !it.solved }
+            val solved = attempts.single { it.solved }
+            assertEquals(10, failed.timeSpentSeconds)
+            assertEquals(13, solved.timeSpentSeconds)
+            assertEquals(1, AttemptMetadata.extractRetryCount(solved))
+            assertTrue(withContext(Dispatchers.Main) { vm.uiState.value.feedbackMessage.orEmpty().isNotEmpty() })
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun automaticSolutionAtMistakeLimitDoesNotDiscardBackgroundPause() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "MistakeLimitPause", email = "limitpause${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val fen = "4r1k1/5pp1/7p/8/Q7/8/4RPPP/4R1K1 w - - 0 1"
+        val badMove = Move(Square.H2, Square.H3)
+        val badFen = Board().apply { loadFromFen(fen); check(doMove(badMove)) }.fen
+        val clock = AtomicLong(1_000L)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = object : ChessEngine by container.chessEngine {
+            var responseSearches = 0
+            override suspend fun init() = true
+            override suspend fun getBestMoveWithLine(position: String, depthLimit: Int): AnalysisLine? = when (position) {
+                fen -> AnalysisLine("e2e8", 900, null, listOf("e2e8"), depth = depthLimit)
+                badFen -> if (++responseSearches == 1) {
+                    AnalysisLine("e8e2", 500, null, listOf("e8e2"), depth = depthLimit)
+                } else {
+                    entered.complete(Unit)
+                    release.await()
+                    null
+                }
+                else -> null
+            }
+        }
+        val vm = TrainingViewModel(container, engine) { clock.get() }
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(20_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            repo.saveExercise(Exercise(
+                fenPosition = fen, solutionMoves = listOf("e2e8"),
+                tacticalPattern = TacticalPattern.BACK_RANK_MATE, patternClusterId = "BACK_RANK_MATE_MEDIUM",
+                difficultyRating = 45, theme = TacticalTheme.TACTIC, createdFrom = ExerciseSource.MISTAKE,
+                sourceGameId = gid, sourceMoveNumber = 1
+            ))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) {
+                // Exercise the limit transition without waiting through two prior animations.
+                vm.javaClass.getDeclaredField("attemptMistakeCount").apply { isAccessible = true }.setInt(vm, 2)
+                clock.set(11_000L); vm.onMoveMade(badMove)
+            }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                clock.set(21_000L); vm.onPauseTraining()
+                clock.set(31_000L); release.complete(Unit)
+            }
+            awaitState { it.isSolutionRevealed }
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.uiState.value.isPaused)
+                assertTrue(vm.uiState.value.isInputLocked)
+                assertEquals(11_000L, vm.javaClass.getDeclaredField("pauseStartedAt").apply { isAccessible = true }.get(vm))
+                assertEquals(false, vm.javaClass.getDeclaredField("moveCheckClockHeld").apply { isAccessible = true }.get(vm))
+            }
+            assertEquals(10, repo.getAttemptsByUserId(uid).single().timeSpentSeconds)
         } finally {
             release.complete(Unit)
             vm.viewModelScope.cancel()
