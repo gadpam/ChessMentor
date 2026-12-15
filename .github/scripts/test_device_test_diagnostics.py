@@ -89,10 +89,13 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertEqual([], exit_info_diagnostics(path))
             self.assertEqual([], exit_info_diagnostics(root / 'missing'))
             path.write_text("lmkd: Kill 'com.example.chessmentor' (42), reason=low memory\n"
-                            "lmkd: Kill 'com.other' (43)\n", encoding='utf-8')
+                            "lmkd: Kill 'com.other' (43)\n"
+                            "ActivityManager: Killing 12:com.example.chessmentor/u0a1: stop due to finished inst\n"
+                            "ActivityManager: Killing 13:com.example.chessmentor/u0a1: low memory\n", encoding='utf-8')
             output = log_diagnostics(path, MEMORY_KILL, 'MemoryKill')
-            self.assertEqual(1, len(output))
+            self.assertEqual(2, len(output))
             self.assertIn('com.example.chessmentor', output[0])
+            self.assertNotIn('finished inst', ' '.join(output))
 
     def test_gradle_failure_context_includes_reason_not_stack_trace(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +134,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             adb = bindir / 'adb'
             adb.write_text('#!/bin/sh\n'
                            'case "$1" in logcat) echo "Fatal signal 11 in system_server";; '
-                           'shell) if [ \"$2\" = dumpsys ]; then echo \"ApplicationExitInfo #0: reason=3 (LOW_MEMORY)\"; else echo 16384; fi;; devices) echo devices;; esac\n', encoding='utf-8')
+                           'shell) if [ \"$2\" = dumpsys ]; then echo \"ApplicationExitInfo #0: reason=3 (LOW_MEMORY)\"; elif [ \"$2\" = getprop ]; then echo \"fake/fingerprint\"; else echo 16384; fi;; devices) echo devices;; esac\n', encoding='utf-8')
             adb.chmod(0o755)
             gradle = root / 'gradlew'
             gradle.write_text('#!/bin/sh\n'
@@ -147,6 +150,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
                                  env=env, capture_output=True, text=True, check=False)
             self.assertEqual(7, run.returncode, run.stdout + run.stderr)
             self.assertIn('during instrumentation', run.stdout)
+            self.assertIn('AndroidImage::System build: fake/fingerprint', run.stdout)
             self.assertIn('C.t: real failure', run.stdout)
             self.assertIn('FatalSignal::Fatal signal 11', run.stdout)
             self.assertIn('InstrumentationFailure::Test run failed', run.stdout)

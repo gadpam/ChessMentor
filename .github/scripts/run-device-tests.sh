@@ -62,6 +62,13 @@ if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
   echo "Verified Android runtime page size: ${page_size} bytes"
 fi
 
+# Identify the exact Android system build for comparisons with control runs.
+image_fingerprint=$(timeout 15s adb shell getprop ro.build.fingerprint | tr -d '\r\n' || true)
+if [[ -n "$image_fingerprint" ]]; then
+  image_fingerprint=${image_fingerprint//%/%25}
+  echo "::notice title=AndroidImage::System build: ${image_fingerprint}"
+fi
+
 capture_memory "${log_dir}/memory-before.txt"
 memory_summary=$(grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' "${log_dir}/memory-before.txt" | tr '\n' ' ' || true)
 if [[ -n "$memory_summary" ]]; then
