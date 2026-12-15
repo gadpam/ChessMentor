@@ -52,6 +52,20 @@ trap smoke_diagnostics EXIT
 
 echo "Starting Android device tests; REQUIRE_16KB_PAGE_SIZE=${REQUIRE_16KB_PAGE_SIZE:-false}; REQUIRE_VERIFIED_NNUE=${REQUIRE_VERIFIED_NNUE:-false}"
 
+phase="diagnostic selection"
+focused_args=()
+case "${FOCUSED_PROBE_GROUP:-}" in
+  '') ;;
+  library) focused_args=("-Pandroid.testInstrumentationRunnerArguments.class=com.example.chessmentor.presentation.ui.LibrarySearchTest") ;;
+  engine) focused_args=("-Pandroid.testInstrumentationRunnerArguments.class=com.example.chessmentor.data.engine.StockfishSearchTest") ;;
+  *) echo "::error title=FocusedProbe::Unsupported diagnostic group; no tests were run."; exit 1 ;;
+esac
+if [[ -n "${FOCUSED_PROBE_GROUP:-}" ]]; then
+  echo "Focused diagnostic group: ${FOCUSED_PROBE_GROUP}; not a full device suite."
+  # Prevent a previous run's reports from satisfying focused verification.
+  rm -rf -- "${log_dir}/connected"
+fi
+
 phase="page-size verification"
 if [[ "${REQUIRE_16KB_PAGE_SIZE:-false}" == "true" ]]; then
   page_size=$(adb shell getconf PAGE_SIZE | tr -d '\r')
@@ -131,7 +145,7 @@ fi
 phase="instrumentation"
 set +e
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 \
-  --no-daemon --stacktrace --warning-mode=all \
+  "${focused_args[@]}" --no-daemon --stacktrace --warning-mode=all \
   -Dorg.gradle.jvmargs="-Xmx3072m -Dfile.encoding=UTF-8" 2>&1 | tee "${log_dir}/device-test.log"
 status=${PIPESTATUS[0]}
 set -e
@@ -142,3 +156,6 @@ fi
 
 phase="JUnit result verification"
 python3 .github/scripts/verify_test_results.py app/build/outputs/androidTest-results/connected
+if [[ -n "${FOCUSED_PROBE_GROUP:-}" ]]; then
+  python3 .github/scripts/verify_focused_device_results.py "$FOCUSED_PROBE_GROUP" app/build/outputs/androidTest-results/connected
+fi
