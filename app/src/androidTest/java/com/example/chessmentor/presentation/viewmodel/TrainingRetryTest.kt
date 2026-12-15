@@ -16,6 +16,7 @@ import com.example.chessmentor.domain.entity.TacticalPattern
 import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.engine.EngineAnalysisProfile
+import com.example.chessmentor.domain.repository.ExerciseRepository
 import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.CuratedExerciseBank
 import com.example.chessmentor.domain.training.ExerciseMetadata
@@ -33,11 +34,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -1177,6 +1181,88 @@ class TrainingRetryTest {
         } finally {
             release.complete(Unit)
             vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun boardRetryLateSaveDoesNotMarkReopenedSameMoveAsSaved() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        for (oldSaveFails in listOf(false, true)) {
+            val vm = BoardViewModel()
+            val game = Game(
+                id = 1L, userId = 1L, pgnData = "1. e4 e5 2. Nf3 Nc6 3. a3 Bc5 *",
+                playerColor = ChessColor.WHITE, playedAt = 1L, analysisStatus = AnalysisStatus.COMPLETED
+            )
+            val analyzed = AnalyzedMove(
+                gameId = 1L, moveIndex = 4, moveNumber = 3, color = ChessColor.WHITE,
+                quality = MoveQuality.MISTAKE, san = "a3", bestMove = "Bb5",
+                evalBefore = 30, evalAfter = -20, evalLoss = 50, comment = "Сильнее: 3. Bb5."
+            )
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val queries = AtomicInteger()
+            val stored = AtomicReference<Exercise?>(null)
+            val repo = object : ExerciseRepository by container.exerciseRepository {
+                override suspend fun findBySourceGameAndMove(gameId: Long, moveNumber: Int): Exercise? {
+                    if (queries.incrementAndGet() == 1) {
+                        started.complete(Unit)
+                        release.await()
+                        if (oldSaveFails) throw IllegalStateException("late save failure")
+                    }
+                    return stored.get()
+                }
+                override suspend fun findUserExerciseByFen(userId: Long, fen: String): Exercise? = null
+                override suspend fun saveExercise(exercise: Exercise): Exercise =
+                    exercise.copy(id = 7001L).also { stored.set(it) }
+            }
+            try {
+                withContext(Dispatchers.Main) {
+                    vm.loadGame(game, emptyList(), listOf(analyzed), listOf(20, 20, 25, 25, 30, -20, -20))
+                    vm.goToMove(4)
+                    vm.startRetryCurrentMove()
+                    vm.submitRetryMove(Move(Square.F1, Square.B5))
+                    assertTrue(vm.retryState.value!!.isSolved)
+                    vm.saveSolvedRetryToRepetition(1L, repo)
+                    assertTrue(vm.retryState.value!!.isSavingRepetition)
+                }
+                withTimeout(10_000) { started.await() }
+                val oldSave = withContext(Dispatchers.Main) {
+                    vm.viewModelScope.coroutineContext[Job]!!.children.single()
+                }
+                withContext(Dispatchers.Main) {
+                    vm.exitRetryMode()
+                    vm.startRetryCurrentMove()
+                    vm.submitRetryMove(Move(Square.F1, Square.B5))
+                    assertTrue(vm.retryState.value!!.isSolved)
+                }
+                release.complete(Unit)
+                withTimeout(10_000) { oldSave.join() }
+                withContext(Dispatchers.Main) {
+                    val current = vm.retryState.value!!
+                    assertTrue(current.isSolved)
+                    assertEquals(1, current.attemptsCount)
+                    assertFalse(current.isSavingRepetition)
+                    assertNull(current.savedRepetitionMessage)
+                    assertNull(current.savedExerciseId)
+                    if (oldSaveFails) assertNull(stored.get()) else assertNotNull(stored.get())
+                    vm.saveSolvedRetryToRepetition(1L, repo)
+                }
+                withTimeout(10_000) {
+                    while (withContext(Dispatchers.Main) { vm.retryState.value?.savedRepetitionMessage == null }) {
+                        delay(15)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    val current = vm.retryState.value!!
+                    assertFalse(current.isSavingRepetition)
+                    assertEquals(7001L, requireNotNull(current.savedExerciseId))
+                    val expectedMessage = if (oldSaveFails) "сохранена" else "уже есть"
+                    assertTrue(current.savedRepetitionMessage!!.contains(expectedMessage))
+                    assertEquals(2, queries.get())
+                }
+            } finally {
+                release.complete(Unit)
+                vm.viewModelScope.cancel()
+            }
         }
     }
 

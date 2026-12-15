@@ -129,6 +129,8 @@ class BoardViewModel : ViewModel() {
     private var retryCheckJob: Job? = null
     // Distinguishes retry sessions even when they target the same move index.
     private var retryCheckEpoch = 0L
+    // Save completions belong to one retry session, not merely a move index.
+    private var retrySessionEpoch = 0L
     private var cachedEngine: ChessEngine? = null
     private var pendingJumpGameId: Long? = null
     private var pendingJumpMoveIndex: Int? = null
@@ -237,6 +239,7 @@ class BoardViewModel : ViewModel() {
     }
 
     private fun clearState() {
+        retrySessionEpoch++
         cancelEngineJobs()
         startFen = null
         initialFen = Board().fen
@@ -316,6 +319,7 @@ class BoardViewModel : ViewModel() {
     // ==================== НАВИГАЦИЯ ПО ПАРТИИ И КЛЮЧЕВЫМ МОМЕНТАМ ====================
 
     private fun clearInteractiveOverlays() {
+        retrySessionEpoch++
         retryCheckEpoch++
         retryCheckJob?.cancel()
         retryState.value = null
@@ -463,6 +467,7 @@ class BoardViewModel : ViewModel() {
         val idx = currentMoveIndex.intValue
         val setup = resolveRetrySetupForCurrentMove(idx) ?: return
 
+        retrySessionEpoch++
         cancelEngineJobs()
         engineLineState.value = null
         variationSteps.clear()
@@ -526,6 +531,7 @@ class BoardViewModel : ViewModel() {
         val state = retryState.value ?: return
         if (!state.isSolved || state.isSavingRepetition || state.savedRepetitionMessage != null) return
         val targetIdx = state.targetMoveIndex
+        val sessionEpoch = retrySessionEpoch
         val analyzed = analyzedMoves.firstOrNull { it.moveIndex == targetIdx }
         val mistake = mistakes.firstOrNull { it.moveNumber == state.moveNumber && it.color == state.moverColor }
         val gameId = currentGame?.id
@@ -551,7 +557,7 @@ class BoardViewModel : ViewModel() {
                 }.getOrNull()
             }
             val current = retryState.value ?: return@launch
-            if (current.targetMoveIndex != targetIdx) return@launch
+            if (sessionEpoch != retrySessionEpoch || current.targetMoveIndex != targetIdx) return@launch
             retryState.value = if (result != null) {
                 val note = if (result.recordedAssistedAttempt) {
                     "Сохранено к повторению (с учётом подсказки — скоро вернётся)"
@@ -792,6 +798,7 @@ class BoardViewModel : ViewModel() {
 
     fun exitRetryMode(advanceToNext: Boolean = false) {
         val state = retryState.value ?: return
+        retrySessionEpoch++
         retryCheckJob?.cancel()
         retryState.value = null
         val target = if (advanceToNext && state.targetMoveIndex < moves.lastIndex) {
