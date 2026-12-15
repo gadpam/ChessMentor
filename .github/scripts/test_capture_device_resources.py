@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from capture_device_resources import capture, parse_meminfo, parse_processes, sample, summarize
+from capture_device_resources import capture, parse_meminfo, parse_processes, sample, summarize, timeline
 
 
 class CaptureDeviceResourcesTest(unittest.TestCase):
@@ -70,6 +70,23 @@ class CaptureDeviceResourcesTest(unittest.TestCase):
             path.write_text('')
             with self.assertRaisesRegex(ValueError, 'No resource samples'):
                 summarize(path)
+
+    def test_timeline_is_bounded_and_retains_endpoints_and_extremes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'samples.jsonl'
+            records = []
+            for i in range(100):
+                records.append({'timestamp_utc': f'time-{i}', 'elapsed_seconds': i,
+                                'device_mem_kb': {'MemAvailable': 1 if i == 37 else 100, 'SwapFree': 90},
+                                'processes': [{'name': 'com.example.chessmentor', 'pid': 10,
+                                               'rss_kb': 999 if i == 42 else 20}], 'errors': []})
+            path.write_text(''.join(json.dumps(record) + '\n' for record in records))
+            chunks = timeline(path, limit=6)
+            self.assertLessEqual(len(chunks), 2)  # six uniform points plus two extremes
+            rendered = ' | '.join(chunks)
+            for marker in ('time-0 ', 'time-99 ', 'time-37 ', 'time-42 ', 'app=10:999'):
+                self.assertIn(marker, rendered)
+            self.assertIn('system=?', rendered)
 
     def test_real_sampler_flushes_and_stops_on_sigterm(self):
         with tempfile.TemporaryDirectory() as tmp:

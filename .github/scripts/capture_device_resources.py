@@ -16,9 +16,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-INTERVAL_SECONDS = 10.0
+INTERVAL_SECONDS = 3.0
 ADB_TIMEOUT_SECONDS = 5
-MAX_SAMPLES = 600
+MAX_SAMPLES = 1200
 MEM_KEYS = ('MemTotal', 'MemFree', 'MemAvailable', 'SwapTotal', 'SwapFree')
 
 
@@ -96,13 +96,18 @@ def capture(path: Path, stop: threading.Event, *, interval: float = INTERVAL_SEC
         return False
 
 
-def summarize(path: Path) -> tuple[str, str | None]:
+def read_samples(path: Path) -> list[dict[str, object]]:
     try:
         records = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
     except (OSError, ValueError) as exc:
         raise ValueError(f'Cannot read resource samples: {exc}') from exc
-    if not records:
-        raise ValueError('No resource samples were collected')
+    if not records or any(not isinstance(record, dict) for record in records):
+        raise ValueError('No resource samples were collected or records are invalid')
+    return records
+
+
+def summarize(path: Path) -> tuple[str, str | None]:
+    records = read_samples(path)
     available = [r.get('device_mem_kb', {}).get('MemAvailable') for r in records]
     available = [n for n in available if isinstance(n, int)]
     swap_free = [r.get('device_mem_kb', {}).get('SwapFree') for r in records]
@@ -130,6 +135,40 @@ def summarize(path: Path) -> tuple[str, str | None]:
     return summary, warning
 
 
+def timeline(path: Path, limit: int = 24) -> list[str]:
+    """Bounded sampled timeline, retaining endpoints and memory extremes."""
+    records = read_samples(path)
+    if limit < 2:
+        raise ValueError('Timeline limit must be at least 2')
+    if len(records) <= limit:
+        indices = set(range(len(records)))
+    else:
+        indices = {round(i * (len(records) - 1) / (limit - 1)) for i in range(limit)}
+    available = [(r.get('device_mem_kb', {}).get('MemAvailable'), i) for i, r in enumerate(records)]
+    available = [(value, i) for value, i in available if isinstance(value, int)]
+    if available:
+        indices.add(min(available)[1])
+    app_rss = [(p.get('rss_kb'), i) for i, r in enumerate(records) for p in r.get('processes', [])
+               if p.get('name') == 'com.example.chessmentor' and isinstance(p.get('rss_kb'), int)]
+    if app_rss:
+        indices.add(max(app_rss)[1])
+    lines = []
+    for i in sorted(indices):
+        record = records[i]
+        mem = record.get('device_mem_kb', {})
+        processes = record.get('processes', [])
+        def proc(name: str) -> str:
+            matches = [f"{p.get('pid')}:{p.get('rss_kb')}" for p in processes if p.get('name') == name]
+            return ','.join(matches[:3]) if matches else '?'
+        lines.append(
+            f"{record.get('timestamp_utc', '?')} (+{record.get('elapsed_seconds', '?')}s) "
+            f"avail={mem.get('MemAvailable', '?')} swap={mem.get('SwapFree', '?')} "
+            f"app={proc('com.example.chessmentor')} test={proc('com.example.chessmentor.test')} "
+            f"system={proc('system_server')} (kB; pid:rss)"
+        )
+    return [' | '.join(lines[offset:offset + 4]) for offset in range(0, len(lines), 4)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('capture', 'summary'))
@@ -138,10 +177,14 @@ def main() -> int:
     if args.action == 'summary':
         try:
             result, warning = summarize(args.path)
+            chunks = timeline(args.path)
         except ValueError as exc:
             print(f'::warning title=ResourceProfile::{exc}')
             return 1
         print(f'::notice title=ResourceProfile::{result}')
+        for chunk in chunks:
+            chunk = chunk[:1800].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print(f'::notice title=ResourceTimeline::{chunk}')
         if warning:
             print(f'::warning title=ResourceProfile::{warning}')
         return 0
