@@ -6,7 +6,8 @@ mkdir -p app/build/outputs/androidTest-results
 phase="initial setup"
 log_dir="app/build/outputs/androidTest-results"
 rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log" "${log_dir}/app-exit-info.txt" \
-  "${log_dir}/memory-before.txt" "${log_dir}/memory-after-failure.txt"
+  "${log_dir}/memory-before.txt" "${log_dir}/memory-after-failure.txt" \
+  "${log_dir}/live-device-events.txt" "${log_dir}/live-logcat-capture-error.txt"
 
 capture_memory() {
   local destination=$1
@@ -18,9 +19,17 @@ capture_memory() {
   } > "$destination" 2>&1
 }
 
+live_logcat_pid=""
+
 smoke_diagnostics() {
   local status=$?
   trap - EXIT
+  if [[ -n "$live_logcat_pid" ]]; then
+    kill "$live_logcat_pid" 2>/dev/null || true
+    if ! wait "$live_logcat_pid" 2>/dev/null; then
+      echo "::warning title=LiveLogcat::Live event capture ended unexpectedly; inspect live-logcat-capture-error.txt."
+    fi
+  fi
   if ((status != 0)); then
     echo "::error title=DeviceSmoke::Device tests exited with status ${status} during ${phase}."
     adb devices -l || true
@@ -34,6 +43,7 @@ smoke_diagnostics() {
       --reports "${log_dir}/connected" \
       --gradle-log "${log_dir}/device-test.log" \
       --logcat "${log_dir}/emulator-logcat.txt" \
+      --live-logcat "${log_dir}/live-device-events.txt" \
       --exit-info "${log_dir}/app-exit-info.txt" || true
   fi
   exit "${status}"
@@ -57,6 +67,12 @@ memory_summary=$(grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' "${log_d
 if [[ -n "$memory_summary" ]]; then
   echo "::notice title=AndroidMemory::Before instrumentation: ${memory_summary}"
 fi
+
+# Stream bounded crash events while tests run, before the device buffer can wrap.
+# Capture is diagnostic only; it never changes the device-test exit status.
+python3 .github/scripts/capture_device_events.py "${log_dir}/live-device-events.txt" \
+  2> "${log_dir}/live-logcat-capture-error.txt" &
+live_logcat_pid=$!
 
 phase="NNUE pre-staging"
 net_name="${NNUE_NET_NAME:-nn-1a298aa575a0.nnue}"

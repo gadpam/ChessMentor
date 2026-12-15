@@ -23,6 +23,7 @@ RELEVANT_PATHS = (
     ".github/scripts/should_run_16kb_smoke.py",
     ".github/scripts/run-device-tests.sh",
     ".github/scripts/device_test_diagnostics.py",
+    ".github/scripts/capture_device_events.py",
     ".github/scripts/fetch-nnue.sh",
     ".github/scripts/verify_native_elf.py",
 )

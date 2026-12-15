@@ -46,7 +46,8 @@ def report_diagnostics(directory: Path) -> list[str]:
 
 
 # Avoid broad words like "libc" or "linker" which include ordinary loader chatter.
-LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Fatal signal \d+|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*received crash request', re.I)
+LOGCAT_SIGNAL = re.compile(r'Fatal signal \d+', re.I)
+LOGCAT_CRASH = re.compile(r'FATAL EXCEPTION|Process com\.example\.chessmentor(?::[\w.]+)? \(pid \d+\) has died|Process: com\.example\.chessmentor|AndroidRuntime:.*(?:Exception|Error)|tombstoned.*received crash request', re.I)
 MEMORY_KILL = re.compile(r'(?:lmkd|lowmemorykiller|ActivityManager).*\b(?:kill|killing|killed)\b.*(?:com\.example\.chessmentor|system_server)', re.I)
 GRADLE_FAILURE = re.compile(r'INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|INSTRUMENTATION_STATUS: (?:stack|shortMsg|longMsg)|TestRunner.*(?:failed|error|crash)|Process crashed|Process .* crashed|Test run failed|Test failed to run|Unable to find instrumentation|device .*offline', re.I)
 
@@ -148,14 +149,28 @@ def main() -> None:
     parser.add_argument('--gradle-log', type=Path, required=True)
     parser.add_argument('--logcat', type=Path, required=True)
     parser.add_argument('--exit-info', type=Path)
+    parser.add_argument('--live-logcat', type=Path)
     args = parser.parse_args()
-    for line in (report_diagnostics(args.reports)
-                 + gradle_failure_context(args.gradle_log)
-                 + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure')
-                 + log_diagnostics(args.logcat, LOGCAT_CRASH, 'RuntimeCrash')
-                 + native_backtraces(args.logcat)
-                 + log_diagnostics(args.logcat, MEMORY_KILL, 'MemoryKill')
-                 + (exit_info_diagnostics(args.exit_info) if args.exit_info else [])):
+    logcats = [args.logcat] + ([args.live_logcat] if args.live_logcat else [])
+    diagnostics = (report_diagnostics(args.reports)
+                   + gradle_failure_context(args.gradle_log)
+                   + log_diagnostics(args.gradle_log, GRADLE_FAILURE, 'InstrumentationFailure'))
+    for logcat in logcats:
+        # Preserve fatal signals independently of the later Java exception storm.
+        diagnostics += (log_diagnostics(logcat, LOGCAT_SIGNAL, 'FatalSignal')
+                        + native_backtraces(logcat)
+                        + log_diagnostics(logcat, MEMORY_KILL, 'MemoryKill')
+                        + log_diagnostics(logcat, LOGCAT_CRASH, 'RuntimeCrash'))
+    if args.live_logcat and args.live_logcat.is_file():
+        from capture_device_events import TRUNCATED
+        try:
+            if TRUNCATED in args.live_logcat.read_text(encoding='utf-8', errors='replace'):
+                diagnostics.append(annotation('LiveLogcat', 'Live event capture reached its size limit; later events may be missing.'))
+        except OSError:
+            pass
+    if args.exit_info:
+        diagnostics += exit_info_diagnostics(args.exit_info)
+    for line in dict.fromkeys(diagnostics):
         print(line)
 
 

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from device_test_diagnostics import (
-    GRADLE_FAILURE, LOGCAT_CRASH, annotation, gradle_failure_context, log_diagnostics,
+    GRADLE_FAILURE, LOGCAT_CRASH, LOGCAT_SIGNAL, annotation, gradle_failure_context, log_diagnostics,
     native_backtraces, report_diagnostics, exit_info_diagnostics, MEMORY_KILL,
 )
 
@@ -50,9 +50,9 @@ class DeviceDiagnosticsTest(unittest.TestCase):
                             'FATAL EXCEPTION: worker\n'
                             'Test run failed: process crashed\n', encoding='utf-8')
             crash = log_diagnostics(path, LOGCAT_CRASH, 'RuntimeCrash')
-            self.assertEqual(3, len(crash))
-            self.assertIn('system_server', crash[0])
-            self.assertIn('com.example.chessmentor', crash[1])
+            self.assertEqual(2, len(crash))
+            self.assertIn('com.example.chessmentor', crash[0])
+            self.assertIn('system_server', log_diagnostics(path, LOGCAT_SIGNAL, 'FatalSignal')[0])
             self.assertEqual(1, len(log_diagnostics(path, GRADLE_FAILURE, 'InstrumentationFailure')))
             self.assertLess(len(annotation('Test', 'x' * 3000)), 2000)
 
@@ -124,7 +124,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             root = Path(tmp)
             target = root / '.github/scripts'
             target.mkdir(parents=True)
-            for name in ('run-device-tests.sh', 'device_test_diagnostics.py'):
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'capture_device_events.py'):
                 shutil.copy(scripts / name, target / name)
             bindir = root / 'bin'
             bindir.mkdir()
@@ -148,7 +148,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             self.assertEqual(7, run.returncode, run.stdout + run.stderr)
             self.assertIn('during instrumentation', run.stdout)
             self.assertIn('C.t: real failure', run.stdout)
-            self.assertIn('RuntimeCrash::Fatal signal 11', run.stdout)
+            self.assertIn('FatalSignal::Fatal signal 11', run.stdout)
             self.assertIn('InstrumentationFailure::Test run failed', run.stdout)
             self.assertIn('AppExitHistory::Historical app exit info', run.stdout)
             self.assertTrue((root / 'app/build/outputs/androidTest-results/app-exit-info.txt').is_file())
@@ -162,7 +162,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             root = Path(tmp)
             target = root / '.github/scripts'
             target.mkdir(parents=True)
-            for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'verify_test_results.py'):
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'capture_device_events.py', 'verify_test_results.py'):
                 shutil.copy(scripts / name, target / name)
             bindir = root / 'bin'
             bindir.mkdir()
@@ -190,7 +190,7 @@ class DeviceDiagnosticsTest(unittest.TestCase):
             root = Path(tmp)
             target = root / '.github/scripts'
             target.mkdir(parents=True)
-            for name in ('run-device-tests.sh', 'device_test_diagnostics.py'):
+            for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'capture_device_events.py'):
                 shutil.copy(scripts / name, target / name)
             bindir = root / 'bin'
             bindir.mkdir()
