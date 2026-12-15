@@ -24,6 +24,7 @@ RELEVANT_PATHS = (
     ".github/scripts/run-device-tests.sh",
     ".github/scripts/device_test_diagnostics.py",
     ".github/scripts/capture_device_events.py",
+    ".github/scripts/capture_device_resources.py",
     ".github/scripts/verify_focused_device_results.py",
     ".github/scripts/fetch-nnue.sh",
     ".github/scripts/verify_native_elf.py",

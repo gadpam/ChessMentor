@@ -30,6 +30,10 @@ on:
         description: "Also run isolated Library and Stockfish diagnostic samples"
         type: boolean
         default: false
+      resource_probe:
+        description: "Sample Android and host memory during the full 16 KB runtime job"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version_name:
@@ -824,6 +828,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          RESOURCE_PROFILE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.resource_probe }}
         with:
           api-level: 35
           target: google_apis_ps16k

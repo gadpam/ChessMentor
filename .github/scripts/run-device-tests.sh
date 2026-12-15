@@ -7,7 +7,8 @@ phase="initial setup"
 log_dir="app/build/outputs/androidTest-results"
 rm -f "${log_dir}/emulator-logcat.txt" "${log_dir}/device-test.log" "${log_dir}/app-exit-info.txt" \
   "${log_dir}/memory-before.txt" "${log_dir}/memory-after-failure.txt" \
-  "${log_dir}/live-device-events.txt" "${log_dir}/live-logcat-capture-error.txt"
+  "${log_dir}/live-device-events.txt" "${log_dir}/live-logcat-capture-error.txt" \
+  "${log_dir}/resource-samples.jsonl" "${log_dir}/resource-profile-error.txt"
 
 capture_memory() {
   local destination=$1
@@ -20,10 +21,18 @@ capture_memory() {
 }
 
 live_logcat_pid=""
+resource_profile_pid=""
 
 smoke_diagnostics() {
   local status=$?
   trap - EXIT
+  if [[ -n "$resource_profile_pid" ]]; then
+    kill "$resource_profile_pid" 2>/dev/null || true
+    if ! wait "$resource_profile_pid" 2>/dev/null; then
+      echo "::warning title=ResourceProfile::Sampler ended unexpectedly; inspect resource-profile-error.txt."
+    fi
+    python3 .github/scripts/capture_device_resources.py summary "${log_dir}/resource-samples.jsonl" || true
+  fi
   if [[ -n "$live_logcat_pid" ]]; then
     kill "$live_logcat_pid" 2>/dev/null || true
     if ! wait "$live_logcat_pid" 2>/dev/null; then
@@ -87,6 +96,13 @@ capture_memory "${log_dir}/memory-before.txt"
 memory_summary=$(grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' "${log_dir}/memory-before.txt" | tr '\n' ' ' || true)
 if [[ -n "$memory_summary" ]]; then
   echo "::notice title=AndroidMemory::Before instrumentation: ${memory_summary}"
+fi
+
+# Optional, sampled diagnostic only; failures in the sampler do not change test status.
+if [[ "${RESOURCE_PROFILE_ENABLED:-false}" == "true" ]]; then
+  python3 .github/scripts/capture_device_resources.py capture "${log_dir}/resource-samples.jsonl" \
+    2> "${log_dir}/resource-profile-error.txt" &
+  resource_profile_pid=$!
 fi
 
 # Stream bounded crash events while tests run, before the device buffer can wrap.
