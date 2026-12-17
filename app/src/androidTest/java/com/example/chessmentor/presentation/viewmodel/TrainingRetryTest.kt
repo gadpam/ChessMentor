@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -1878,6 +1879,74 @@ class TrainingRetryTest {
             }
         } finally {
             vm.viewModelScope.cancel()
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun failedSolveWriteWarnsTheCurrentExerciseSession() = runBlocking {
+        checkFailedSolveWriteWarning(reopenSameExercise = false)
+    }
+
+    @Test fun failedSolveWriteDoesNotWarnAReopenedExerciseSession() = runBlocking {
+        checkFailedSolveWriteWarning(reopenSameExercise = true)
+    }
+
+    private suspend fun checkFailedSolveWriteWarning(reopenSameExercise: Boolean) {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "SolveWriteFail", email = "solvewrite${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val repo = container.exerciseRepository
+        val entered = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+        val writes = AtomicInteger()
+        val vm = TrainingViewModel(container, attemptWriter = {
+            writes.incrementAndGet()
+            entered.complete(requireNotNull(currentCoroutineContext()[Job]))
+            release.await()
+            throw IllegalStateException("simulated delayed write failure")
+        })
+        suspend fun awaitReady() = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) {
+                vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            }) delay(20)
+        }
+        try {
+            val exercise = repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            val mode = TrainingMode.FromGame(gid, 1)
+            withContext(Dispatchers.Main) { vm.init(user, mode) }
+            awaitReady()
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
+            val oldSave = withTimeout(15_000L) { entered.await() }
+            if (reopenSameExercise) {
+                withContext(Dispatchers.Main) { vm.selectMode(mode) }
+                awaitReady()
+                withContext(Dispatchers.Main) {
+                    val field = vm.javaClass.getDeclaredField("currentExercise").apply { isAccessible = true }
+                    assertEquals(exercise.id, (field.get(vm) as Exercise).id)
+                    assertFalse(vm.uiState.value.isSolved)
+                }
+            }
+            release.complete(Unit)
+            withTimeout(15_000L) { oldSave.join() }
+            withContext(Dispatchers.Main) {
+                if (reopenSameExercise) {
+                    assertNull(vm.uiState.value.saveWarningMessage)
+                    assertFalse(vm.uiState.value.isSolved)
+                } else {
+                    assertNotNull(vm.uiState.value.saveWarningMessage)
+                    assertTrue(vm.uiState.value.isSolved)
+                }
+            }
+            assertEquals(1, writes.get())
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
             container.userRepository.deleteById(uid)
         }
     }

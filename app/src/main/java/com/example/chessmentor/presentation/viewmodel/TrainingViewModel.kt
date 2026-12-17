@@ -236,6 +236,8 @@ class TrainingViewModel(
     private var nextExplanationReviewToken = 0L
     private var firstMoveThinkTimeMs: Long? = null
     private var currentPlyThinkTimeMs: Long? = null
+    // Distinguishes reopening the same exercise from the original UI session.
+    private var exerciseSessionEpoch = 0L
     private var attemptMistakeCount: Int = 0
     private var attemptFailed = false
     private var failedAttemptSaved = false
@@ -1199,6 +1201,7 @@ class TrainingViewModel(
     }
 
     private fun resetStateForNewExercise() {
+        exerciseSessionEpoch++
         analysisJob?.cancel()
         analysisHistory.clear()
         targetSequence.clear()
@@ -2489,6 +2492,7 @@ class TrainingViewModel(
         val wasCleanSolve = !hadAttemptMistake && maxHintUsed == HintUsage.NONE
         val wasDailyReplay = isCurrentDailyAlreadySolved
         val targetExerciseId = exercise?.id
+        val targetSessionEpoch = exerciseSessionEpoch
 
         viewModelScope.launch {
             try {
@@ -2524,7 +2528,7 @@ class TrainingViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error saving training success", e)
-                if (currentExercise?.id == targetExerciseId) {
+                if (exerciseSessionEpoch == targetSessionEpoch && currentExercise?.id == targetExerciseId) {
                     _uiState.value = _uiState.value.copy(
                         saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
                     )
