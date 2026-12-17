@@ -290,6 +290,8 @@ jobs:
     name: Compile Android tests & prepare device dependencies
     needs: page-size-16kb-scope
     if: ${{ !cancelled() }}
+    outputs:
+      build_cache_available: ${{ steps.bundle-build-cache.outputs.available }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -316,6 +318,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
 
+      - name: Snapshot local build cache before device build
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || needs.page-size-16kb-scope.outputs.run == 'true' }}
+        run: |
+          python3 .github/scripts/gradle_build_cache_bundle.py snapshot \
+            "$HOME/.gradle/caches/build-cache-1" "$RUNNER_TEMP/build-cache-before.txt"
       - name: Compile instrumentation and prefetch device dependencies
         run: |
           set -o pipefail
@@ -371,6 +378,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
+
+      - name: Package new same-run build-cache entries
+        id: bundle-build-cache
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || needs.page-size-16kb-scope.outputs.run == 'true' }}
+        run: |
+          python3 .github/scripts/gradle_build_cache_bundle.py pack \
+            "$HOME/.gradle/caches/build-cache-1" "$RUNNER_TEMP/device-build-cache.tar" \
+            --before "$RUNNER_TEMP/build-cache-before.txt"
+          if [[ -s "$RUNNER_TEMP/device-build-cache.tar" ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Share same-run build cache with device jobs
+        if: steps.bundle-build-cache.outputs.available == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: device-gradle-build-cache
+          path: ${{ runner.temp }}/device-build-cache.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   build-apks:
     name: Build Debug & R8 Release APKs (Stockfish NDK)
@@ -586,6 +615,17 @@ jobs:
         run: |
           python3 .github/scripts/gradle_dependency_bundle.py restore \
             "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules/device-gradle-modules.tar.gz"
+      - name: Download same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: device-gradle-build-cache
+          path: ${{ runner.temp }}/device-gradle-build-cache
+      - name: Restore same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        run: |
+          python3 .github/scripts/gradle_build_cache_bundle.py restore \
+            "$HOME/.gradle/caches/build-cache-1" "$RUNNER_TEMP/device-gradle-build-cache/device-build-cache.tar"
       - name: Build application and tests before booting the emulator
         env:
           ORG_GRADLE_PROJECT_releaseVersionName: ${{ inputs.version_name || '1.0' }}
@@ -621,6 +661,10 @@ jobs:
           PY
             exit $STATUS
           }
+      - name: Report device build-cache hits
+        run: |
+          count=$(grep -cE '^> Task .* FROM-CACHE' /tmp/gradle-device-build.log || true)
+          echo "::notice title=DeviceBuildCache::Gradle restored ${count} tasks from its local build cache."
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -657,6 +701,7 @@ jobs:
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/
+            /tmp/gradle-device-build.log
           retention-days: 14
 
   focused-device-experiment:
@@ -712,6 +757,17 @@ jobs:
         run: |
           python3 .github/scripts/gradle_dependency_bundle.py restore \
             "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules/device-gradle-modules.tar.gz"
+      - name: Download same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: device-gradle-build-cache
+          path: ${{ runner.temp }}/device-gradle-build-cache
+      - name: Restore same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        run: |
+          python3 .github/scripts/gradle_build_cache_bundle.py restore \
+            "$HOME/.gradle/caches/build-cache-1" "$RUNNER_TEMP/device-gradle-build-cache/device-build-cache.tar"
       - name: Build app and tests before booting
         run: |
           set -o pipefail
@@ -817,6 +873,17 @@ jobs:
         run: |
           python3 .github/scripts/gradle_dependency_bundle.py restore \
             "$HOME/.gradle/caches/modules-2" "$RUNNER_TEMP/device-gradle-modules/device-gradle-modules.tar.gz"
+      - name: Download same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: device-gradle-build-cache
+          path: ${{ runner.temp }}/device-gradle-build-cache
+      - name: Restore same-run build cache
+        if: needs.prepare-device-tests.result == 'success' && needs.prepare-device-tests.outputs.build_cache_available == 'true'
+        run: |
+          python3 .github/scripts/gradle_build_cache_bundle.py restore \
+            "$HOME/.gradle/caches/build-cache-1" "$RUNNER_TEMP/device-gradle-build-cache/device-build-cache.tar"
       - name: Build app and instrumentation APKs
         run: |
           set -o pipefail
@@ -841,6 +908,10 @@ jobs:
           PY
               exit "$status"
           }
+      - name: Report device build-cache hits
+        run: |
+          count=$(grep -cE '^> Task .* FROM-CACHE' /tmp/gradle-16kb-build.log || true)
+          echo "::notice title=DeviceBuildCache::Gradle restored ${count} tasks from its local build cache."
       - name: Verify 16 KB ELF and APK ZIP alignment before runtime
         run: |
           set -euo pipefail

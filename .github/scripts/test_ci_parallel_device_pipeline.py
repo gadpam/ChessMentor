@@ -22,7 +22,9 @@ class ParallelDevicePipelineTest(unittest.TestCase):
         self.assertIn(':app:assembleDebugAndroidTest :app:ciPrefetchAndroidTestDependencies', prepare)
         condition = ("github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || "
                      "startsWith(github.ref, 'refs/tags/v') || needs.page-size-16kb-scope.outputs.run == 'true'")
-        self.assertEqual(2, prepare.count(condition))
+        self.assertEqual(4, prepare.count(condition))
+        self.assertIn('name: device-gradle-build-cache', prepare)
+        self.assertIn('build_cache_available:', prepare)
         self.assertIn('name: device-gradle-modules', prepare)
         self.assertIn('retention-days: 1', prepare)
 
@@ -34,6 +36,7 @@ class ParallelDevicePipelineTest(unittest.TestCase):
             self.assertIn('prepare-device-tests', job)
             self.assertNotIn('needs: test-and-lint', job)
             self.assertIn('name: device-gradle-modules', job)
+            self.assertIn('name: device-gradle-build-cache', job)
             self.assertIn('run-device-tests.sh', job)
         self.assertIn('needs: [page-size-16kb-scope, prepare-device-tests]', sixteen)
         self.assertIn('needs.prepare-device-tests.result == \'success\'', focused)
