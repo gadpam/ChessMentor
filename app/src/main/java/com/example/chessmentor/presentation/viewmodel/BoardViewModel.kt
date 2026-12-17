@@ -21,7 +21,7 @@ import com.example.chessmentor.domain.entity.Mistake
 import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.domain.opening.OpeningDatabase
 import com.example.chessmentor.domain.pgn.PgnParser
-import com.example.chessmentor.domain.repository.ExerciseRepository
+import com.example.chessmentor.domain.usecase.PersistRetryPositionUseCase
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.example.chessmentor.presentation.ui.components.SoundManager
 import com.github.bhlangonijr.chesslib.Board
@@ -79,7 +79,9 @@ data class EngineLineUiState(
     val errorMessage: String? = null
 )
 
-class BoardViewModel : ViewModel() {
+class BoardViewModel(
+    private val retryPositionWriter: PersistRetryPositionUseCase? = null
+) : ViewModel() {
     companion object {
         private const val TAG = "BoardViewModel"
         private const val REVIEW_ENGINE_DEPTH = EngineAnalysisProfile.INTERACTIVE_ANALYSIS_DEPTH
@@ -524,10 +526,7 @@ class BoardViewModel : ViewModel() {
         )
     }
 
-    fun saveSolvedRetryToRepetition(
-        userId: Long,
-        exerciseRepository: ExerciseRepository
-    ) {
+    fun saveSolvedRetryToRepetition(userId: Long) {
         val state = retryState.value ?: return
         if (!state.isSolved || state.isSavingRepetition || state.savedRepetitionMessage != null) return
         val targetIdx = state.targetMoveIndex
@@ -538,23 +537,29 @@ class BoardViewModel : ViewModel() {
 
         retryState.value = state.copy(isSavingRepetition = true)
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    GameReviewHelper.saveRetryPositionToRepetition(
-                        userId = userId,
-                        gameId = gameId,
-                        moveNumber = state.moveNumber,
-                        fenBefore = state.fenBefore,
-                        expectedBestRaw = state.expectedBestRaw,
-                        hintLevel = state.hintLevel,
-                        answerRevealedBeforeRetry = state.answerRevealedBeforeRetry,
-                        attemptsCount = state.attemptsCount,
-                        isPlayerMistake = state.isPlayerMistake,
-                        analyzedMove = analyzed,
-                        mistake = mistake,
-                        exerciseRepository = exerciseRepository
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(retryPositionWriter) { "Retry persistence is not configured" }.execute(
+                        PersistRetryPositionUseCase.Request(
+                            userId = userId,
+                            gameId = gameId,
+                            moveNumber = state.moveNumber,
+                            fenBefore = state.fenBefore,
+                            expectedBestRaw = state.expectedBestRaw,
+                            hintLevel = state.hintLevel,
+                            answerRevealedBeforeRetry = state.answerRevealedBeforeRetry,
+                            attemptsCount = state.attemptsCount,
+                            isPlayerMistake = state.isPlayerMistake,
+                            analyzedMove = analyzed,
+                            mistake = mistake
+                        )
                     )
-                }.getOrNull()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not save retry position", error)
+                null
             }
             val current = retryState.value ?: return@launch
             if (sessionEpoch != retrySessionEpoch || current.targetMoveIndex != targetIdx) return@launch
@@ -574,7 +579,7 @@ class BoardViewModel : ViewModel() {
             } else {
                 current.copy(
                     isSavingRepetition = false,
-                    savedRepetitionMessage = "Не удалось сохранить позицию"
+                    savedRepetitionMessage = "Не удалось подтвердить сохранение позиции"
                 )
             }
         }

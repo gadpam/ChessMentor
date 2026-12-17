@@ -17,11 +17,13 @@ import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.repository.ExerciseRepository
+import com.example.chessmentor.domain.repository.TransactionRunner
 import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.CuratedExerciseBank
 import com.example.chessmentor.domain.training.ExerciseMetadata
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.domain.usecase.PersistTrainingAttemptUseCase
+import com.example.chessmentor.domain.usecase.PersistRetryPositionUseCase
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Square
@@ -1195,7 +1197,6 @@ class TrainingRetryTest {
     @Test fun boardRetryLateSaveDoesNotMarkReopenedSameMoveAsSaved() = runBlocking {
         val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
         for (oldSaveFails in listOf(false, true)) {
-            val vm = BoardViewModel()
             val game = Game(
                 id = 1L, userId = 1L, pgnData = "1. e4 e5 2. Nf3 Nc6 3. a3 Bc5 *",
                 playerColor = ChessColor.WHITE, playedAt = 1L, analysisStatus = AnalysisStatus.COMPLETED
@@ -1222,6 +1223,11 @@ class TrainingRetryTest {
                 override suspend fun saveExercise(exercise: Exercise): Exercise =
                     exercise.copy(id = 7001L).also { stored.set(it) }
             }
+            // This fake only tests session isolation; Room rollback is tested separately.
+            val transactions = object : TransactionRunner {
+                override suspend fun <T> run(block: suspend () -> T): T = block()
+            }
+            val vm = BoardViewModel(PersistRetryPositionUseCase(repo, transactions))
             try {
                 withContext(Dispatchers.Main) {
                     vm.loadGame(game, emptyList(), listOf(analyzed), listOf(20, 20, 25, 25, 30, -20, -20))
@@ -1229,7 +1235,7 @@ class TrainingRetryTest {
                     vm.startRetryCurrentMove()
                     vm.submitRetryMove(Move(Square.F1, Square.B5))
                     assertTrue(vm.retryState.value!!.isSolved)
-                    vm.saveSolvedRetryToRepetition(1L, repo)
+                    vm.saveSolvedRetryToRepetition(1L)
                     assertTrue(vm.retryState.value!!.isSavingRepetition)
                 }
                 withTimeout(10_000) { started.await() }
@@ -1252,7 +1258,7 @@ class TrainingRetryTest {
                     assertNull(current.savedRepetitionMessage)
                     assertNull(current.savedExerciseId)
                     if (oldSaveFails) assertNull(stored.get()) else assertNotNull(stored.get())
-                    vm.saveSolvedRetryToRepetition(1L, repo)
+                    vm.saveSolvedRetryToRepetition(1L)
                 }
                 withTimeout(10_000) {
                     while (withContext(Dispatchers.Main) { vm.retryState.value?.savedRepetitionMessage == null }) {

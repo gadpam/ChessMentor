@@ -133,6 +133,34 @@ class MistakeDisclosureTest {
         assertTrue(saveClicked)
     }
 
+    @Test fun retrySaveShowsPendingAndUnconfirmedResultWithoutSuccess() {
+        var state by mutableStateOf(
+            RetryMistakeUiState(
+                targetMoveIndex = 4, moveNumber = 3, moverColor = ChessColor.WHITE,
+                isPlayerMistake = true, fenBefore = "", playedSan = "a3",
+                expectedBestRaw = "Bb5", expectedBestSan = "Bb5", isSolved = true,
+                isSavingRepetition = true, feedback = "Верно!"
+            )
+        )
+        ui.setContent {
+            Box(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                RetryMistakePanel(
+                    state = state, onHint = {}, onShowLine = null, onPracticeInTrainer = null,
+                    onContinueGame = {}, onCancel = {}, onSaveToRepetition = {}
+                )
+            }
+        }
+        ui.onNodeWithText("Сохраняем позицию...").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("Сохранено", substring = true).assertDoesNotExist()
+        ui.runOnIdle {
+            state = state.copy(isSavingRepetition = false,
+                savedRepetitionMessage = "Не удалось подтвердить сохранение позиции")
+        }
+        ui.onNodeWithText("Не удалось подтвердить сохранение позиции").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Сохранить к повторению").assertDoesNotExist()
+        ui.onNodeWithText("Сохранено", substring = true).assertDoesNotExist()
+    }
+
     @Test fun opponentMistakeCardUsesAnswerActionAndTitle() {
         ui.setContent {
             Box(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {

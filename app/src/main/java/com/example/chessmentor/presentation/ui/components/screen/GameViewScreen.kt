@@ -486,7 +486,7 @@ private fun GameViewScreenContent(
                         boardViewModel.exitRetryMode(advanceToNext = false)
                     },
                     onSaveToRepetition = if (activeRetry.isSolved && user?.id != null && exerciseRepository != null) {
-                        { boardViewModel.saveSolvedRetryToRepetition(user.id, exerciseRepository) }
+                        { boardViewModel.saveSolvedRetryToRepetition(user.id) }
                     } else {
                         null
                     },
@@ -1307,7 +1307,11 @@ internal fun RetryMistakePanel(
                             text = state.savedRepetitionMessage,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (state.savedExerciseId == null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
                         )
                     }
                     onSaveToRepetition != null -> {

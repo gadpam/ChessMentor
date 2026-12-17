@@ -31,6 +31,7 @@ import com.example.chessmentor.domain.usecase.GetTrainingExerciseUseCase
 import com.example.chessmentor.domain.usecase.GetUserStatisticsUseCase
 import com.example.chessmentor.domain.usecase.ImportUserBackupUseCase
 import com.example.chessmentor.domain.usecase.PersistTrainingAttemptUseCase
+import com.example.chessmentor.domain.usecase.PersistRetryPositionUseCase
 import com.example.chessmentor.domain.usecase.LoginUserUseCase
 import com.example.chessmentor.domain.usecase.RegisterUserUseCase
 import com.example.chessmentor.domain.usecase.UploadGameUseCase
@@ -167,6 +168,10 @@ class AppContainer private constructor(private val context: Context) {
 
     val persistTrainingAttemptUseCase by lazy {
         PersistTrainingAttemptUseCase(userRepository, exerciseRepository, transactionRunner)
+    }
+
+    val persistRetryPositionUseCase by lazy {
+        PersistRetryPositionUseCase(exerciseRepository, transactionRunner)
     }
 
     val getTrainingExerciseUseCase by lazy {

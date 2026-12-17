@@ -1197,7 +1197,7 @@ object GameReviewHelper {
             )
         }
 
-        val savedId = exercise.id
+        val savedId = checkNotNull(exercise.id) { "Retry exercise was not persisted" }
         val solutionWasShown = answerRevealedBeforeRetry || hintLevel >= 2
         val hintUsage = when {
             solutionWasShown -> HintUsage.FULL_SOLUTION
@@ -1205,9 +1205,9 @@ object GameReviewHelper {
             else -> HintUsage.NONE
         }
         val retries = (attemptsCount - 1).coerceAtLeast(0)
-        val recordedAssisted = savedId != null && (solutionWasShown || hintUsage != HintUsage.NONE || retries > 0)
+        val recordedAssisted = solutionWasShown || hintUsage != HintUsage.NONE || retries > 0
 
-        if (recordedAssisted && savedId != null) {
+        if (recordedAssisted) {
             val taggedMoves = AttemptMetadata.buildTaggedMoves(
                 rawUciMoves = listOf(bestUci),
                 hintUsage = hintUsage,
