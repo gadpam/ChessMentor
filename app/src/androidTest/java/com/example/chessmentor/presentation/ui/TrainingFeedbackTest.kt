@@ -220,6 +220,24 @@ class TrainingFeedbackTest {
         ui.onNodeWithText(warning).assertIsDisplayed()
     }
 
+    @Test fun solvedPanelWaitsForSavingBeforeEnablingNext() {
+        var state by mutableStateOf(TrainingUiState(hasActiveExercise = true, isSolved = true, isSavingResult = true))
+        var nextCount = 0
+        ui.setContent {
+            BottomControlPanel(
+                uiState = state, bottomInset = 0.dp, startInset = 0.dp, endInset = 0.dp,
+                onRetryCheck = {}, onReturnFromCheck = {}, onNextExercise = { nextCount++ },
+                onHint = {}, onShowBetterMove = {}, onRevealSolution = {}, onSkip = {},
+                onReviewFirst = {}, onReviewPrev = {}, onReviewNext = {}, onReviewLast = {},
+                onToggleFreeAnalysis = {}, onUndoAnalysis = {}, onPlayEngineBest = {}
+            )
+        }
+        ui.onNodeWithText("Сохраняем результат…").assertIsDisplayed().assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(0, nextCount); state = state.copy(isSavingResult = false) }
+        ui.onNodeWithText("Следующая задача").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(1, nextCount) }
+    }
+
     @Test fun pausedTrainingPanelShowsResumeAndHidesHints() {
         var resumed = false
         var state by mutableStateOf(TrainingUiState(

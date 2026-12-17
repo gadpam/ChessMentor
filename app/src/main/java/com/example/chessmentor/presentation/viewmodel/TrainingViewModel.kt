@@ -36,6 +36,7 @@ import com.example.chessmentor.domain.training.TrainingRatingCalculator
 import com.example.chessmentor.domain.training.TrainingSessionPlanner
 import com.example.chessmentor.domain.usecase.GenerateExercisesFromMistakesUseCase
 import com.example.chessmentor.domain.usecase.GetTrainingExerciseUseCase
+import com.example.chessmentor.domain.usecase.PersistTrainingAttemptUseCase
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.example.chessmentor.presentation.ui.components.BoardArrow
 import com.github.bhlangonijr.chesslib.Board
@@ -50,6 +51,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +84,7 @@ data class TrainingUiState(
     val isSolutionRevealed: Boolean = false,
     val isRevealingSolution: Boolean = false,
     val isLoading: Boolean = false,
+    val isSavingResult: Boolean = false,
     val isInitializationError: Boolean = false,
     val hasActiveExercise: Boolean = false,
     val hasNoUserMistakes: Boolean = false,
@@ -200,7 +203,9 @@ class TrainingViewModel(
     private val container: AppContainer,
     private val verificationEngine: ChessEngine = container.chessEngine,
     private val attemptWriter: suspend (ExerciseAttempt) -> Unit = { container.exerciseRepository.saveAttempt(it) },
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val completedAttemptWriter: suspend (ExerciseAttempt, Int, Boolean) -> PersistTrainingAttemptUseCase.Result =
+        { attempt, delta, clean -> container.persistTrainingAttemptUseCase.execute(attempt, delta, clean) }
 ) : ViewModel() {
 
     companion object {
@@ -238,6 +243,7 @@ class TrainingViewModel(
     private var currentPlyThinkTimeMs: Long? = null
     // Distinguishes reopening the same exercise from the original UI session.
     private var exerciseSessionEpoch = 0L
+    private var afterSaveNavigation: (() -> Unit)? = null
     private var attemptMistakeCount: Int = 0
     private var attemptFailed = false
     private var failedAttemptSaved = false
@@ -307,6 +313,7 @@ class TrainingViewModel(
     }
 
     private fun resetTransientUiState(state: TrainingUiState): TrainingUiState = state.copy(
+        isSavingResult = false,
         isSolved = false,
         isSolutionRevealed = false,
         isRevealingSolution = false,
@@ -391,6 +398,10 @@ class TrainingViewModel(
      * Запускает новую структурированную сессию из 10 задач с первой разминочной позиции.
      */
     fun restartSmartSession() {
+        if (_uiState.value.isSavingResult) {
+            afterSaveNavigation = { restartSmartSession() }
+            return
+        }
         val userId = currentUser?.id ?: return
         currentJob?.cancel()
         currentExercise = null
@@ -426,6 +437,10 @@ class TrainingViewModel(
      * Переключение режима тренировки пользователем.
      */
     fun selectMode(mode: TrainingMode) {
+        if (_uiState.value.isSavingResult) {
+            afterSaveNavigation = { selectMode(mode) }
+            return
+        }
         val userId = currentUser?.id ?: return
         if (mode is TrainingMode.SmartSession && _uiState.value.sessionSummary != null) {
             restartSmartSession()
@@ -637,6 +652,10 @@ class TrainingViewModel(
     // ================================================================
 
     fun loadNextExercise() {
+        if (_uiState.value.isSavingResult) {
+            afterSaveNavigation = { loadNextExercise() }
+            return
+        }
         val userId = currentUser?.id ?: return
         val state = _uiState.value
         val currentMode = state.mode
@@ -1202,6 +1221,7 @@ class TrainingViewModel(
 
     private fun resetStateForNewExercise() {
         exerciseSessionEpoch++
+        afterSaveNavigation = null
         analysisJob?.cancel()
         analysisHistory.clear()
         targetSequence.clear()
@@ -2248,8 +2268,15 @@ class TrainingViewModel(
         snapshot: AttemptSnapshot? = captureAttemptSnapshot()
     ) {
         val data = snapshot ?: return
-        val now = System.currentTimeMillis()
+        attemptWriter(buildAttempt(data, solved, solutionRevealed, wasImpulsive))
+    }
 
+    private fun buildAttempt(
+        data: AttemptSnapshot,
+        solved: Boolean,
+        solutionRevealed: Boolean = false,
+        wasImpulsive: Boolean = false
+    ): ExerciseAttempt {
         val taggedMoves = AttemptMetadata.buildTaggedMoves(
             rawUciMoves = data.rawUciMoves,
             hintUsage = data.hintUsage,
@@ -2259,16 +2286,15 @@ class TrainingViewModel(
             wasImpulsive = wasImpulsive
         )
 
-        val attempt = ExerciseAttempt(
+        return ExerciseAttempt(
             id = null,
             userId = data.userId,
             exerciseId = data.exerciseId,
             solved = solved,
             timeSpentSeconds = data.timeSpentSeconds,
             movesMade = taggedMoves,
-            attemptedAt = now
+            attemptedAt = System.currentTimeMillis()
         )
-        attemptWriter(attempt)
     }
 
     /**
@@ -2277,6 +2303,7 @@ class TrainingViewModel(
     private suspend fun refreshCardAndDueCount(targetExercise: Exercise? = currentExercise): ReviewCardState? {
         val userId = currentUser?.id ?: return null
         val exerciseId = targetExercise?.id
+        val sessionEpoch = exerciseSessionEpoch
         return try {
             val now = System.currentTimeMillis()
             val accessible = container.exerciseRepository.findAccessibleByUserId(userId)
@@ -2294,9 +2321,9 @@ class TrainingViewModel(
                     targetExercise
                 )
             }
-            _uiState.value = _uiState.value.copy(
-                dueReviewCount = dueCount
-            )
+            if (exerciseSessionEpoch == sessionEpoch && currentUser?.id == userId) {
+                _uiState.value = _uiState.value.copy(dueReviewCount = dueCount)
+            }
             currentCard
         } catch (e: CancellationException) {
             throw e
@@ -2398,12 +2425,14 @@ class TrainingViewModel(
         val solveSeconds = effectiveElapsedSeconds().coerceIn(1, 600)
         val activeMode = _uiState.value.mode
         val isCleanFirstTry = !attemptFailed && maxHintUsed == HintUsage.NONE && !isCurrentDailyAlreadySolved
+        val markAsSolvedInDb = !usedFullHint && !isCurrentDailyAlreadySolved
+        val markFullHintForReview = usedFullHint && !isCurrentDailyAlreadySolved && !failedAttemptSaved
+        val needsAttemptWrite = markAsSolvedInDb || markFullHintForReview
 
         // Фиксируем результат шага структурированной сессии (10 задач)
         if (activeMode is TrainingMode.SmartSession && !smartSessionOutcomeRecorded) {
             smartSessionOutcomeRecorded = true
             smartSessionTotalSeconds += solveSeconds
-            smartSessionNetElo += ratingDelta
             if (!usedFullHint) {
                 smartSessionSolvedCount++
             }
@@ -2453,8 +2482,10 @@ class TrainingViewModel(
         _uiState.value = _uiState.value.copy(
             isSolved = true,
             isInputLocked = true,
+            isSavingResult = needsAttemptWrite,
             isFreeAnalysisMode = false,
-            lastRatingDelta = if (isCurrentDailyAlreadySolved) null else ratingDelta,
+            // Rating is shown only after the transaction commits.
+            lastRatingDelta = null,
             feedbackMessage = combinedMessage,
             reviewSteps = postReview.first,
             reviewStepIndex = (postReview.first.size - 1).coerceAtLeast(0),
@@ -2470,7 +2501,7 @@ class TrainingViewModel(
                 cleanFirstTrySolved = if (isCleanFirstTry) stats.cleanFirstTrySolved + 1 else stats.cleanFirstTrySolved,
                 currentStreak = newStreak,
                 bestStreak = newBestStreak,
-                netRatingDelta = stats.netRatingDelta + ratingDelta
+                netRatingDelta = stats.netRatingDelta
             ),
             currentMistakeAnalysis = null,
             showBetterMoveHint = false,
@@ -2482,8 +2513,6 @@ class TrainingViewModel(
         // а подсказка готовым ходом — как нерешённая попытка (коробка 0, повтор через 10 мин).
         // Снимок попытки фиксируется синхронно до запуска корутины, чтобы быстрый переход
         // к следующей задаче (`loadNextExercise`) не очистил ходы и `currentExercise`.
-        val markAsSolvedInDb = !usedFullHint && !isCurrentDailyAlreadySolved
-        val markFullHintForReview = usedFullHint && !isCurrentDailyAlreadySolved && !failedAttemptSaved
         if (markFullHintForReview) {
             failedAttemptSaved = true
         }
@@ -2495,32 +2524,45 @@ class TrainingViewModel(
         val targetSessionEpoch = exerciseSessionEpoch
 
         viewModelScope.launch {
+            var committed = !needsAttemptWrite
             try {
-                if (ratingDelta != 0) {
-                    updateRating(ratingDelta)
-                }
-                if (markAsSolvedInDb) {
-                    saveAttempt(solved = true, snapshot = attemptSnapshot)
-                    if (!hadAttemptMistake && currentExercise?.id == targetExerciseId) {
-                        completedRatedSittings++
+                if (needsAttemptWrite) {
+                    val snapshot = checkNotNull(attemptSnapshot) { "Missing completed-attempt snapshot" }
+                    val attempt = buildAttempt(snapshot, solved = markAsSolvedInDb)
+                    val result = completedAttemptWriter(attempt, ratingDelta, markAsSolvedInDb && wasCleanSolve)
+                    committed = true
+                    // Publish only a committed profile, and never replace a different signed-in user.
+                    if (currentUser?.id == snapshot.userId) {
+                        currentUser = result.user
+                        if (ratingDelta != 0) {
+                            try {
+                                onUserUpdatedCallback?.invoke(result.user)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Training profile callback failed after commit", e)
+                            }
+                        }
                     }
-                    // В глобальную успешность задачи засчитываем только чистое решение с 1-й попытки без подсказок
-                    if (wasCleanSolve && targetExerciseId != null) {
-                        container.exerciseRepository.incrementTimesSolved(targetExerciseId)
-                    }
-                } else if (markFullHintForReview) {
-                    saveAttempt(solved = false, snapshot = attemptSnapshot)
-                    if (currentExercise?.id == targetExerciseId) {
-                        completedRatedSittings++
+                    if (exerciseSessionEpoch == targetSessionEpoch && currentExercise?.id == targetExerciseId) {
+                        if (!hadAttemptMistake || markFullHintForReview) completedRatedSittings++
+                        if (activeMode is TrainingMode.SmartSession) smartSessionNetElo += result.appliedRatingDelta
+                        val current = _uiState.value
+                        _uiState.value = current.copy(
+                            lastRatingDelta = result.appliedRatingDelta,
+                            sessionStats = current.sessionStats.copy(
+                                netRatingDelta = current.sessionStats.netRatingDelta + result.appliedRatingDelta
+                            )
+                        )
                     }
                 }
 
-                if (!wasDailyReplay) {
+                if (!wasDailyReplay && exerciseSessionEpoch == targetSessionEpoch) {
                     val updatedCard = refreshCardAndDueCount(targetExercise = exercise)
-                    if (updatedCard != null && _uiState.value.isSolved && currentExercise?.id == targetExerciseId) {
-                        val scheduleNote = SpacedRepetitionScheduler.formatNextIntervalNote(updatedCard)
+                    if (updatedCard != null && exerciseSessionEpoch == targetSessionEpoch &&
+                        _uiState.value.isSolved && currentExercise?.id == targetExerciseId) {
                         _uiState.value = _uiState.value.copy(
-                            nextReviewNote = scheduleNote
+                            nextReviewNote = SpacedRepetitionScheduler.formatNextIntervalNote(updatedCard)
                         )
                     }
                 }
@@ -2530,8 +2572,19 @@ class TrainingViewModel(
                 Log.e(TAG, "Error saving training success", e)
                 if (exerciseSessionEpoch == targetSessionEpoch && currentExercise?.id == targetExerciseId) {
                     _uiState.value = _uiState.value.copy(
-                        saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
+                        saveWarningMessage = if (committed) {
+                            "Результат сохранён, но не удалось обновить сведения о повторении."
+                        } else {
+                            "Не удалось сохранить результат. Рейтинг за это завершение не изменён."
+                        }
                     )
+                }
+            } finally {
+                if (exerciseSessionEpoch == targetSessionEpoch && currentExercise?.id == targetExerciseId) {
+                    _uiState.value = _uiState.value.copy(isSavingResult = false)
+                    val navigation = afterSaveNavigation
+                    afterSaveNavigation = null
+                    if (committed && currentCoroutineContext().isActive) navigation?.invoke()
                 }
             }
         }

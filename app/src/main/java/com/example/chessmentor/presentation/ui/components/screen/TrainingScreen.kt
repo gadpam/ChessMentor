@@ -311,7 +311,7 @@ fun TrainingScreen(
                         ModePicker(
                             selectedMode = uiState.mode,
                             dueReviewCount = uiState.dueReviewCount,
-                            enabled = !uiState.isLoading && !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment,
+                            enabled = !uiState.isLoading && !uiState.isSavingResult && !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment,
                             onSelectMode = { mode ->
                                 selectedSquare = null
                                 pendingPromotion = null
@@ -1648,13 +1648,18 @@ internal fun BottomControlPanel(
 
                 Button(
                     onClick = onNextExercise,
+                    enabled = !uiState.isSavingResult,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = if (isFinalSessionPuzzle) "Подвести итоги сессии" else "Следующая задача",
+                        text = when {
+                            uiState.isSavingResult -> "Сохраняем результат…"
+                            isFinalSessionPuzzle -> "Подвести итоги сессии"
+                            else -> "Следующая задача"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

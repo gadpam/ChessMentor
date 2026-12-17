@@ -20,7 +20,7 @@ class PersistTrainingAttemptUseCase(
     private val exercises: ExerciseRepository,
     private val transactions: TransactionRunner
 ) {
-    data class Result(val attempt: ExerciseAttempt, val user: User)
+    data class Result(val attempt: ExerciseAttempt, val user: User, val appliedRatingDelta: Int)
 
     suspend fun execute(
         attempt: ExerciseAttempt,
@@ -45,7 +45,7 @@ class PersistTrainingAttemptUseCase(
             }
             val saved = exercises.saveAttempt(attempt)
             if (countCleanSolve) exercises.incrementTimesSolved(attempt.exerciseId)
-            Result(saved, updatedUser)
+            Result(saved, updatedUser, updatedUser.rating - user.rating)
         }
     }
 }

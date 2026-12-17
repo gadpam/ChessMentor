@@ -69,6 +69,7 @@ class TrainingAttemptTransactionTest {
         assertNotNull(result.attempt.id)
         val after = read(original.userId, original.exerciseId)
         assertEquals(before.user.rating + 24, after.user.rating)
+        assertEquals(24, result.appliedRatingDelta)
         assertEquals(before.exercise.timesSolved + 1, after.exercise.timesSolved)
         assertEquals(result.attempt, after.attempts.single())
         assertEquals(after.user, result.user)

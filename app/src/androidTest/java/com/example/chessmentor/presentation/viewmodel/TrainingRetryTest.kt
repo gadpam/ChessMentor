@@ -21,6 +21,7 @@ import com.example.chessmentor.domain.training.AttemptMetadata
 import com.example.chessmentor.domain.training.CuratedExerciseBank
 import com.example.chessmentor.domain.training.ExerciseMetadata
 import com.example.chessmentor.domain.training.TrainingMode
+import com.example.chessmentor.domain.usecase.PersistTrainingAttemptUseCase
 import com.example.chessmentor.domain.util.ChessMoveUtils
 import com.github.bhlangonijr.chesslib.Board
 import com.github.bhlangonijr.chesslib.Square
@@ -98,6 +99,12 @@ class TrainingRetryTest {
             assertTrue(attempt.solved)
             assertEquals(listOf("a2a3"), AttemptMetadata.extractActualMoves(attempt))
             assertEquals(0, AttemptMetadata.extractRetryCount(attempt))
+            val committedDelta = requireNotNull(container.userRepository.findById(uid)).rating - user.rating
+            assertTrue(committedDelta > 0)
+            withContext(Dispatchers.Main) {
+                assertEquals(committedDelta, vm.uiState.value.lastRatingDelta)
+                assertEquals(committedDelta, vm.uiState.value.sessionStats.netRatingDelta)
+            }
             assertEquals(3, engine.searches)
         } finally {
             vm.viewModelScope.cancel()
@@ -293,7 +300,7 @@ class TrainingRetryTest {
             withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
             awaitState { it.isSolved }
             withContext(Dispatchers.Main) { vm.onToggleFreeAnalysis() }
-            awaitState { it.isFreeAnalysisMode }
+            awaitState { it.isFreeAnalysisMode && !it.isSavingResult }
 
             // Delete the source game mistakes/exercises then switch to MyMistakes so it hits NoSuitableExercises.
             repo.deleteBySourceGameId(gid)
@@ -1883,6 +1890,148 @@ class TrainingRetryTest {
         }
     }
 
+    @Test fun solveWriteFailureRollsBackRatingAttemptAndCounterAndWarns() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "SolveRollback", email = "rollback${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val callbacks = AtomicInteger()
+        val failingRepo = object : ExerciseRepository by repo {
+            override suspend fun saveAttempt(attempt: com.example.chessmentor.domain.entity.ExerciseAttempt): com.example.chessmentor.domain.entity.ExerciseAttempt {
+                repo.saveAttempt(attempt)
+                throw IllegalStateException("failure after attempt insert")
+            }
+        }
+        val writer = PersistTrainingAttemptUseCase(container.userRepository, failingRepo, container.transactionRunner)
+        val vm = TrainingViewModel(container, completedAttemptWriter = { attempt, delta, clean -> writer.execute(attempt, delta, clean) })
+        try {
+            val saved = repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            val exerciseId = requireNotNull(saved.id)
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1), onUserUpdated = { callbacks.incrementAndGet() }) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.saveWarningMessage != null && !vm.uiState.value.isSavingResult }) delay(20)
+            }
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.uiState.value.isSolved)
+                assertNull(vm.uiState.value.lastRatingDelta)
+                assertEquals(0, vm.uiState.value.sessionStats.netRatingDelta)
+            }
+            assertEquals(0, callbacks.get())
+            assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
+            assertEquals(saved.timesSolved, requireNotNull(repo.findById(exerciseId)).timesSolved)
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun cancellingViewModelDuringSolveTransactionRollsBackAllWrites() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "SolveCancel", email = "solvecancel${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val inserted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val blockingRepo = object : ExerciseRepository by repo {
+            override suspend fun saveAttempt(attempt: com.example.chessmentor.domain.entity.ExerciseAttempt): com.example.chessmentor.domain.entity.ExerciseAttempt {
+                val saved = repo.saveAttempt(attempt)
+                inserted.complete(Unit)
+                release.await() // cancellation interrupts the still-uncommitted transaction
+                return saved
+            }
+        }
+        val writer = PersistTrainingAttemptUseCase(container.userRepository, blockingRepo, container.transactionRunner)
+        val vm = TrainingViewModel(container, completedAttemptWriter = { attempt, delta, clean ->
+            try { writer.execute(attempt, delta, clean) } finally { finished.complete(Unit) }
+        })
+        try {
+            val exercise = repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            withTimeout(15_000L) {
+                while (!withContext(Dispatchers.Main) { vm.uiState.value.let { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro } }) delay(20)
+            }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
+            withTimeout(15_000L) { inserted.await() }
+            withContext(Dispatchers.Main) { vm.viewModelScope.cancel() }
+            withTimeout(15_000L) { finished.await() }
+            assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
+            assertEquals(exercise.timesSolved, requireNotNull(repo.findById(requireNotNull(exercise.id))).timesSolved)
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
+    @Test fun nextRequestedDuringSolveSaveWaitsForSingleCommittedSnapshot() = runBlocking {
+        val container = AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext)
+        val user = container.userRepository.save(User(nickname = "SolveWait", email = "solvewait${System.nanoTime()}@test.local", passwordHash = "test"))
+        val uid = requireNotNull(user.id)
+        val game = container.gameRepository.save(Game(userId = uid, playerColor = ChessColor.WHITE, playedAt = 1L, pgnData = "1. e4 *"))
+        val gid = requireNotNull(game.id)
+        val repo = container.exerciseRepository
+        val puzzle = CuratedExerciseBank.puzzles.single { it.id == "back_rank_mate_1" }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val vm = TrainingViewModel(container, completedAttemptWriter = { attempt, delta, clean ->
+            calls.incrementAndGet()
+            entered.complete(Unit)
+            release.await() // intentionally outside the Room transaction
+            container.persistTrainingAttemptUseCase.execute(attempt, delta, clean)
+        })
+        suspend fun awaitState(predicate: (TrainingUiState) -> Boolean) = withTimeout(15_000L) {
+            while (!withContext(Dispatchers.Main) { predicate(vm.uiState.value) }) delay(20)
+        }
+        try {
+            val exercise = repo.saveExercise(puzzle.toExercise().copy(createdFrom = ExerciseSource.MISTAKE, sourceGameId = gid, sourceMoveNumber = 1))
+            withContext(Dispatchers.Main) { vm.init(user, TrainingMode.FromGame(gid, 1)) }
+            awaitState { it.hasActiveExercise && !it.isInputLocked && !it.isAnimatingIntro }
+            withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
+            withTimeout(15_000L) { entered.await() }
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.uiState.value.isSavingResult)
+                assertNull(vm.uiState.value.lastRatingDelta)
+                vm.loadNextExercise()
+                vm.loadNextExercise()
+                assertTrue(vm.uiState.value.isSolved)
+            }
+            assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
+            assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
+            release.complete(Unit)
+            awaitState { !it.isSavingResult && !it.isLoading && it.hasActiveExercise && !it.isSolved }
+            val attempts = repo.getAttemptsByUserId(uid)
+            assertEquals(1, calls.get())
+            assertEquals(1, attempts.size)
+            assertEquals(exercise.id, attempts.single().exerciseId)
+            assertEquals(listOf("d1d8"), AttemptMetadata.extractActualMoves(attempts.single()))
+            assertEquals(exercise.timesSolved + 1, requireNotNull(repo.findById(requireNotNull(exercise.id))).timesSolved)
+        } finally {
+            release.complete(Unit)
+            vm.viewModelScope.cancel()
+            repo.deleteBySourceGameId(gid)
+            container.gameRepository.deleteById(gid)
+            container.userRepository.deleteById(uid)
+        }
+    }
+
     @Test fun failedSolveWriteWarnsTheCurrentExerciseSession() = runBlocking {
         checkFailedSolveWriteWarning(reopenSameExercise = false)
     }
@@ -1902,7 +2051,7 @@ class TrainingRetryTest {
         val entered = CompletableDeferred<Job>()
         val release = CompletableDeferred<Unit>()
         val writes = AtomicInteger()
-        val vm = TrainingViewModel(container, attemptWriter = {
+        val vm = TrainingViewModel(container, completedAttemptWriter = { _, _, _ ->
             writes.incrementAndGet()
             entered.complete(requireNotNull(currentCoroutineContext()[Job]))
             release.await()
@@ -1920,8 +2069,21 @@ class TrainingRetryTest {
             awaitReady()
             withContext(Dispatchers.Main) { vm.onMoveMade(Move(Square.D1, Square.D8)) }
             val oldSave = withTimeout(15_000L) { entered.await() }
+            if (!reopenSameExercise) {
+                withContext(Dispatchers.Main) {
+                    vm.loadNextExercise()
+                    vm.loadNextExercise()
+                    assertTrue(vm.uiState.value.isSavingResult)
+                }
+            }
             if (reopenSameExercise) {
-                withContext(Dispatchers.Main) { vm.selectMode(mode) }
+                withContext(Dispatchers.Main) {
+                    assertTrue(vm.uiState.value.isSavingResult)
+                    vm.selectMode(mode) // deferred while the result is being saved
+                    assertTrue(vm.uiState.value.isSolved)
+                    vm.showInitializationError("Переход со страницы")
+                    vm.selectMode(mode)
+                }
                 awaitReady()
                 withContext(Dispatchers.Main) {
                     val field = vm.javaClass.getDeclaredField("currentExercise").apply { isAccessible = true }
@@ -1938,9 +2100,13 @@ class TrainingRetryTest {
                 } else {
                     assertNotNull(vm.uiState.value.saveWarningMessage)
                     assertTrue(vm.uiState.value.isSolved)
+                    assertFalse(vm.uiState.value.isSavingResult)
+                    assertNull(vm.uiState.value.lastRatingDelta)
+                    assertEquals(0, vm.uiState.value.sessionStats.netRatingDelta)
                 }
             }
             assertEquals(1, writes.get())
+            assertEquals(user.rating, container.userRepository.findById(uid)?.rating)
             assertTrue(repo.getAttemptsByUserId(uid).isEmpty())
         } finally {
             release.complete(Unit)
