@@ -325,6 +325,7 @@ fun TrainingScreen(
                         !uiState.isSolutionRevealed &&
                         !uiState.isAnimatingIntro &&
                         !uiState.isAnimatingPunishment &&
+                        !uiState.attemptSaveFailed &&
                         !uiState.checkUnavailable
                     if (canPauseOrResume) {
                         IconButton(
@@ -1494,7 +1495,17 @@ internal fun BottomControlPanel(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (uiState.isPaused && !isFinished) {
+            if (uiState.attemptSaveFailed) {
+                Text(
+                    text = uiState.saveWarningMessage ?: "Не удалось подтвердить сохранение результата.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(
+                    onClick = onNextExercise,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("Покинуть задачу") }
+            } else if (uiState.isPaused && !isFinished) {
                 Button(
                     onClick = onResumeTraining,
                     modifier = Modifier
@@ -1523,6 +1534,12 @@ internal fun BottomControlPanel(
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                 ) { Text("Вернуться к позиции") }
+            } else if (uiState.isSavingResult && !isFinished) {
+                Button(
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("Сохраняем результат…") }
             } else if (isFinished) {
                 if (uiState.isFreeAnalysisMode) {
                     FlowRow(

@@ -85,6 +85,7 @@ data class TrainingUiState(
     val isRevealingSolution: Boolean = false,
     val isLoading: Boolean = false,
     val isSavingResult: Boolean = false,
+    val attemptSaveFailed: Boolean = false,
     val isInitializationError: Boolean = false,
     val hasActiveExercise: Boolean = false,
     val hasNoUserMistakes: Boolean = false,
@@ -314,6 +315,7 @@ class TrainingViewModel(
 
     private fun resetTransientUiState(state: TrainingUiState): TrainingUiState = state.copy(
         isSavingResult = false,
+        attemptSaveFailed = false,
         isSolved = false,
         isSolutionRevealed = false,
         isRevealingSolution = false,
@@ -696,7 +698,7 @@ class TrainingViewModel(
 
         // После завершения «Задачи дня» кнопка «Следующая» плавно переводит в общий поток задач
         val effectiveMode = if (currentMode is TrainingMode.Daily &&
-            (state.isSolved || state.isSolutionRevealed)
+            (state.isSolved || state.isSolutionRevealed || state.attemptSaveFailed)
         ) {
             TrainingMode.All
         } else {
@@ -729,7 +731,7 @@ class TrainingViewModel(
         resetStateForNewExercise()
 
         currentJob = viewModelScope.launch {
-            loadNextExerciseInternal(userId, excludeId, effectiveMode)
+            loadNextExerciseInternal(userId, excludeId, effectiveMode, allowRepeatExcluded = !state.attemptSaveFailed)
         }
     }
 
@@ -780,7 +782,7 @@ class TrainingViewModel(
     fun onPauseTraining(nowMs: Long = clock()) {
         val state = _uiState.value
         if (state.isLoading || !state.hasActiveExercise || state.isSolved || state.isSolutionRevealed ||
-            state.checkUnavailable || state.isPaused
+            state.checkUnavailable || state.attemptSaveFailed || state.isPaused
         ) {
             return
         }
@@ -803,12 +805,13 @@ class TrainingViewModel(
         resumeClockAdjustment(nowMs)
         val keepLocked = state.isLoading || state.isSolved || state.isSolutionRevealed ||
             state.isAnimatingIntro || state.isAnimatingPunishment || state.isRevealingSolution ||
-            state.checkUnavailable || moveCheckClockHeld
+            state.checkUnavailable || state.attemptSaveFailed || moveCheckClockHeld
         _uiState.value = state.copy(
             isPaused = false,
             isInputLocked = keepLocked,
             feedbackMessage = when {
                 state.checkUnavailable -> "Не удалось оценить ход. Ошибка не засчитана."
+                state.attemptSaveFailed -> "Ход признан ошибочным, но сохранение результата не подтверждено."
                 state.isRevealingSolution -> "Показываем решение"
                 moveCheckClockHeld -> "Проверяем вариант..."
                 else -> "Продолжайте — ваш ход"
@@ -838,6 +841,10 @@ class TrainingViewModel(
     fun onSkipExercise() {
         val state = _uiState.value
         if (state.isLoading || state.isAnimatingPunishment || state.isRevealingSolution) return
+        if (state.attemptSaveFailed) {
+            loadNextExercise()
+            return
+        }
         if (state.isPaused) {
             resumeClockAdjustment()
         }
@@ -885,7 +892,7 @@ class TrainingViewModel(
     fun onRevealSolution() {
         val state = _uiState.value
         if (state.isLoading || state.isSolved || state.isSolutionRevealed || state.isRevealingSolution ||
-            state.isAnimatingPunishment || !state.hasActiveExercise || targetSequence.drop(currentMoveIndex).isEmpty()
+            state.isAnimatingPunishment || state.attemptSaveFailed || !state.hasActiveExercise || targetSequence.drop(currentMoveIndex).isEmpty()
         ) return
 
         currentJob?.cancel()
@@ -1067,7 +1074,8 @@ class TrainingViewModel(
     private suspend fun loadNextExerciseInternal(
         userId: Long,
         excludeId: Long,
-        mode: TrainingMode
+        mode: TrainingMode,
+        allowRepeatExcluded: Boolean = true
     ) {
         resetStateForNewExercise()
         try {
@@ -1106,7 +1114,7 @@ class TrainingViewModel(
 
             // Если кроме только что решённых задач других в этом режиме нет — мягкий откат
             // (для SkillTransfer откат запрещён: повторно показывать пройденные/отфильтрованные позиции нельзя)
-            val finalResult = if (mode !is TrainingMode.SkillTransfer &&
+            val selectedResult = if (allowRepeatExcluded && mode !is TrainingMode.SkillTransfer &&
                 result is GetTrainingExerciseUseCase.Result.NoSuitableExercises &&
                 (excludeId != -1L || sessionExclusions.isNotEmpty())
             ) {
@@ -1135,6 +1143,14 @@ class TrainingViewModel(
                 }
             } else {
                 result
+            }
+            // A failed write can have an unknown outcome; never auto-reopen that
+            // same exercise as the fallback when the player leaves it.
+            val finalResult = if (!allowRepeatExcluded && excludeId > 0L &&
+                selectedResult is GetTrainingExerciseUseCase.Result.Success && selectedResult.exercise.id == excludeId) {
+                GetTrainingExerciseUseCase.Result.NoSuitableExercises
+            } else {
+                selectedResult
             }
 
             when (finalResult) {
@@ -1170,6 +1186,8 @@ class TrainingViewModel(
                     }
                     val missingPersonalSources = isMistakesMode && !hasAnalyzedGames
                     val emptyMessage = when {
+                        !allowRepeatExcluded ->
+                            "Других подходящих задач в этом режиме нет. Сохранение предыдущего результата не подтверждено; выберите другой режим."
                         mode is TrainingMode.SkillTransfer && excludeId > 0L ->
                             "Отлично! Вы проверили навык «${mode.displayName}» на всех доступных незнакомых позициях. Можно вернуться к разбору партии или открыть общий тактический банк."
                         mode is TrainingMode.SkillTransfer ->
@@ -1326,6 +1344,8 @@ class TrainingViewModel(
             isRevealingSolution = false,
             isAnimatingPunishment = false,
             isLoading = false,
+            isSavingResult = false,
+            attemptSaveFailed = false,
             hasActiveExercise = true,
             checkUnavailable = false,
             hasNoUserMistakes = false,
@@ -1931,7 +1951,6 @@ class TrainingViewModel(
 
         if (!isCurrentDailyAlreadySolved && exercise != null && user != null) {
             if (isFirstMistakeOnExercise && !failedAttemptSaved) {
-                failedAttemptSaved = true
                 shouldSaveFirstFailedAttempt = true
                 appliedDelta = TrainingRatingCalculator.calculateFailureDelta(
                     playerElo = user.rating,
@@ -1948,20 +1967,21 @@ class TrainingViewModel(
         }
 
         if (activeMode is TrainingMode.SmartSession) {
-            smartSessionNetElo += (appliedDelta ?: 0)
+            if (!shouldSaveFirstFailedAttempt) smartSessionNetElo += (appliedDelta ?: 0)
             if (wasImpulsiveMistake) {
                 smartSessionImpulsiveCount++
             }
             setCurrentSmartSessionStepStatus(SmartSessionStepStatus.FAILED)
         }
 
-        val updatedNet = stats.netRatingDelta + (appliedDelta ?: 0)
+        val updatedNet = stats.netRatingDelta + if (shouldSaveFirstFailedAttempt) 0 else (appliedDelta ?: 0)
         val updatedImpulsive = if (wasImpulsiveMistake) stats.impulsiveMistakes + 1 else stats.impulsiveMistakes
         soundCounter++
         _uiState.value = _uiState.value.copy(
             isInputLocked = true,
             isAnimatingPunishment = true,
-            lastRatingDelta = appliedDelta,
+            isSavingResult = shouldSaveFirstFailedAttempt,
+            lastRatingDelta = if (shouldSaveFirstFailedAttempt) null else appliedDelta,
             sessionStepStatuses = if (activeMode is TrainingMode.SmartSession) smartSessionStepStatuses.toList() else _uiState.value.sessionStepStatuses,
             sessionStats = stats.copy(
                 failed = stats.failed + 1,
@@ -1969,23 +1989,82 @@ class TrainingViewModel(
                 currentStreak = 0,
                 netRatingDelta = updatedNet
             ),
-            feedbackMessage = "Проверяем ответ соперника…",
+            feedbackMessage = if (shouldSaveFirstFailedAttempt) "Сохраняем результат…" else "Проверяем ответ соперника…",
             soundEvent = TrainingSoundEvent.ERROR,
             soundEventId = soundCounter
         )
 
-        if (shouldSaveFirstFailedAttempt || appliedDelta != null) {
-            runCatching {
-                if (shouldSaveFirstFailedAttempt) {
-                    saveAttempt(solved = false, wasImpulsive = wasImpulsiveMistake)
-                    completedRatedSittings++
+        if (shouldSaveFirstFailedAttempt) {
+            val targetEpoch = exerciseSessionEpoch
+            val targetExerciseId = exercise?.id
+            val snapshot = captureAttemptSnapshot()
+            val result = try {
+                val frozen = checkNotNull(snapshot) { "Missing failed-attempt snapshot" }
+                val attempt = buildAttempt(frozen, solved = false, wasImpulsive = wasImpulsiveMistake)
+                completedAttemptWriter(attempt, checkNotNull(appliedDelta), false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error saving first failed attempt", e)
+                if (exerciseSessionEpoch == targetEpoch && currentExercise?.id == targetExerciseId) {
+                    afterSaveNavigation = null
+                    _uiState.value = _uiState.value.copy(
+                        isSavingResult = false,
+                        attemptSaveFailed = true,
+                        isPaused = false,
+                        isAnimatingPunishment = false,
+                        isInputLocked = true,
+                        lastRatingDelta = null,
+                        currentMistakeAnalysis = null,
+                        showBetterMoveHint = false,
+                        arrows = emptyList(),
+                        feedbackMessage = "Ход признан ошибочным, но сохранение результата не подтверждено.",
+                        saveWarningMessage = "Не удалось подтвердить сохранение попытки и рейтинга. Перейдите к другой задаче."
+                    )
                 }
-                if (appliedDelta != null) {
-                    updateRating(appliedDelta)
+                return
+            }
+            currentCoroutineContext().ensureActive()
+            if (exerciseSessionEpoch != targetEpoch || currentExercise?.id != targetExerciseId) return
+            failedAttemptSaved = true
+            completedRatedSittings++
+            if (activeMode is TrainingMode.SmartSession) smartSessionNetElo += result.appliedRatingDelta
+            if (currentUser?.id == snapshot?.userId) {
+                currentUser = result.user
+                if (appliedDelta != 0) {
+                    try {
+                        onUserUpdatedCallback?.invoke(result.user)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Training profile callback failed after commit", e)
+                    }
                 }
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
-                Log.e(TAG, "Error saving failed attempt", e)
+            }
+            if (exerciseSessionEpoch != targetEpoch || currentExercise?.id != targetExerciseId) return
+            val current = _uiState.value
+            _uiState.value = current.copy(
+                isSavingResult = false,
+                lastRatingDelta = result.appliedRatingDelta,
+                sessionStats = current.sessionStats.copy(
+                    netRatingDelta = current.sessionStats.netRatingDelta + result.appliedRatingDelta
+                ),
+                feedbackMessage = if (current.isPaused) current.feedbackMessage else "Проверяем ответ соперника…"
+            )
+            val navigation = afterSaveNavigation
+            afterSaveNavigation = null
+            if (navigation != null) {
+                navigation()
+                currentCoroutineContext().ensureActive()
+                if (exerciseSessionEpoch != targetEpoch) return
+            }
+        } else if (appliedDelta != null) {
+            try {
+                updateRating(appliedDelta)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error saving repeated-guess rating", e)
                 _uiState.value = _uiState.value.copy(
                     saveWarningMessage = "Не удалось сохранить результат в локальную базу — проверьте свободную память."
                 )

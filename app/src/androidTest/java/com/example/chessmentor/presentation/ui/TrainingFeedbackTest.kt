@@ -220,6 +220,28 @@ class TrainingFeedbackTest {
         ui.onNodeWithText(warning).assertIsDisplayed()
     }
 
+    @Test fun failedMistakeSaveShowsWarningAndOnlyAllowsAnotherTask() {
+        var nextCount = 0
+        val warning = "Не удалось подтвердить сохранение попытки и рейтинга."
+        val state = TrainingUiState(
+            hasActiveExercise = true, isInputLocked = true, attemptSaveFailed = true, saveWarningMessage = warning
+        )
+        ui.setContent {
+            BottomControlPanel(
+                uiState = state, bottomInset = 0.dp, startInset = 0.dp, endInset = 0.dp,
+                onRetryCheck = {}, onReturnFromCheck = {}, onNextExercise = { nextCount++ },
+                onHint = {}, onShowBetterMove = {}, onRevealSolution = {}, onSkip = {},
+                onReviewFirst = {}, onReviewPrev = {}, onReviewNext = {}, onReviewLast = {},
+                onToggleFreeAnalysis = {}, onUndoAnalysis = {}, onPlayEngineBest = {}
+            )
+        }
+        ui.onNodeWithText(warning).assertIsDisplayed()
+        ui.onNodeWithText("Помощь").assertDoesNotExist()
+        ui.onNodeWithText("Повторить проверку").assertDoesNotExist()
+        ui.onNodeWithText("Покинуть задачу").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(1, nextCount) }
+    }
+
     @Test fun solvedPanelWaitsForSavingBeforeEnablingNext() {
         var state by mutableStateOf(TrainingUiState(hasActiveExercise = true, isSolved = true, isSavingResult = true))
         var nextCount = 0
