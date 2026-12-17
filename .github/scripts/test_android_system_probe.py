@@ -32,6 +32,9 @@ case "$*" in
   "shell device_config get activity_manager max_cached_processes")
     if [[ "${FAKE_COMMAND_FAILURE:-no}" == yes ]]; then exit 3; fi
     echo 1024 ;;
+  "shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
+    if [[ "${FAKE_QUERY_FAILURE:-no}" == yes ]]; then exit 4; fi
+    echo 'com.android.launcher/.Launcher' ;;
   "shell getprop ro.build.fingerprint") echo 'test/fingerprint' ;;
   "logcat -b all -v threadtime") echo 'Fatal signal 11 in system_server' ;;
   *) echo ok ;;
@@ -58,6 +61,7 @@ esac
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('Completed 2 iterations without system_server PID change', run.stdout)
         self.assertEqual(2, commands.count('shell device_config get activity_manager max_cached_processes'))
+        self.assertEqual(2, commands.count('shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'))
         self.assertEqual(3, commands.count('shell pidof system_server'))
         self.assertIn('test/fingerprint', environment)
 
@@ -76,10 +80,12 @@ esac
                 self.assertIn(expected, run.stdout)
 
     def test_command_failure_is_not_reported_as_a_success(self):
-        run, _, _ = self.run_probe(FAKE_COMMAND_FAILURE='yes')
-        self.assertNotEqual(0, run.returncode)
-        self.assertIn('failed during system-service requests', run.stdout)
-        self.assertNotIn('Completed 2 iterations without', run.stdout)
+        for override in ({'FAKE_COMMAND_FAILURE': 'yes'}, {'FAKE_QUERY_FAILURE': 'yes'}):
+            with self.subTest(override=override):
+                run, _, _ = self.run_probe(**override)
+                self.assertNotEqual(0, run.returncode)
+                self.assertIn('failed during system-service requests', run.stdout)
+                self.assertNotIn('Completed 2 iterations without', run.stdout)
 
 
 if __name__ == '__main__':

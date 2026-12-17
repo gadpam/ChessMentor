@@ -87,6 +87,10 @@ for ((i=1; i<=iterations; i++)); do
   # SettingsProvider / package and app-ops lookups exercise system services;
   # this is not a replay of the app's instrumentation workload.
   timeout 15s adb shell cmd package list packages > /dev/null
+  # Exercise PackageManager intent resolution as well as package enumeration:
+  # this is a system-service control, not a replay of ChessMentor's workload.
+  timeout 15s adb shell cmd package query-activities --brief \
+    -a android.intent.action.MAIN -c android.intent.category.LAUNCHER > /dev/null
   timeout 15s adb shell settings get global development_settings_enabled > /dev/null
   timeout 15s adb shell device_config get activity_manager max_cached_processes > /dev/null
   timeout 15s adb shell cmd appops get com.android.shell > /dev/null
