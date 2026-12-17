@@ -203,9 +203,9 @@ class TrainingViewModel(
     private val container: AppContainer,
     private val verificationEngine: ChessEngine = container.chessEngine,
     private val attemptWriter: suspend (ExerciseAttempt) -> Unit = { container.exerciseRepository.saveAttempt(it) },
-    private val clock: () -> Long = System::currentTimeMillis,
     private val completedAttemptWriter: suspend (ExerciseAttempt, Int, Boolean) -> PersistTrainingAttemptUseCase.Result =
-        { attempt, delta, clean -> container.persistTrainingAttemptUseCase.execute(attempt, delta, clean) }
+        { attempt, delta, clean -> container.persistTrainingAttemptUseCase.execute(attempt, delta, clean) },
+    private val clock: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
     companion object {
