@@ -21,6 +21,13 @@ GROUPS = {
     ),
 }
 
+# These are the minimum runtime promises of the 16 KB PR smoke. Requiring
+# named cases prevents an accidentally emptied or unrelated class going green.
+REQUIRED_METHODS = {
+    'engine': {'analysisAndMoveEvaluationFinishInTheAndroidProcess',
+               'stopDuringSearchDoesNotReturnTruncatedResult'},
+}
+
 
 def verify(group: str, report_dir: Path, root: Path = Path('.')) -> int:
     if group not in GROUPS:
@@ -34,6 +41,9 @@ def verify(group: str, report_dir: Path, root: Path = Path('.')) -> int:
     methods = re.findall(r'@Test\s+fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(', source)
     if not markers or len(markers) != len(methods) or len(set(methods)) != len(methods):
         raise TestReportError('Cannot determine every focused test method from the source')
+    missing_required = REQUIRED_METHODS.get(group, set()) - set(methods)
+    if missing_required:
+        raise TestReportError(f'Focused source is missing required smoke methods: {sorted(missing_required)}')
     reports = discover_reports([report_dir])
     summary = summarize_reports(reports)
     cases: list[str] = []

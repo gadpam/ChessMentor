@@ -66,6 +66,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.scope.outputs.run }}
+      mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -731,6 +732,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
+      - name: Validate and announce 16 KB coverage mode
+        env:
+          COVERAGE_MODE: ${{ needs.page-size-16kb-scope.outputs.mode }}
+        run: |
+          case "$COVERAGE_MODE" in
+            smoke) echo "::notice title=16KBCoverage::Focused Stockfish instrumentation; not the full suite." ;;
+            full) echo "::notice title=16KBCoverage::Full instrumentation suite." ;;
+            *) echo "::error title=16KBCoverage::Invalid coverage mode: $COVERAGE_MODE"; exit 1 ;;
+          esac
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -830,12 +840,15 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           RESOURCE_PROFILE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.resource_probe }}
+          # Empty means the full suite. Fail closed on an unexpected mode in the
+          # preceding step rather than silently selecting a focused suite.
+          FOCUSED_PROBE_GROUP: ${{ needs.page-size-16kb-scope.outputs.mode == 'smoke' && 'engine' || '' }}
         with:
           api-level: 35
           target: google_apis_ps16k
           arch: x86_64
           # The NNUE-backed instrumentation suite can exceed the default AVD's
-          # available memory; preserve the full suite without retries or skips.
+          # available memory; retain the same conditions for both modes.
           ram-size: 4096M
           disable-animations: true
           script: REQUIRE_16KB_PAGE_SIZE=true REQUIRE_VERIFIED_NNUE=true bash .github/scripts/run-device-tests.sh

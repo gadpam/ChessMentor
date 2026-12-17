@@ -2,7 +2,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from should_run_16kb_smoke import changed_paths, needs_16kb_smoke
+from should_run_16kb_smoke import changed_paths, coverage_mode, needs_16kb_smoke
 
 
 class ShouldRun16KbSmokeTest(unittest.TestCase):
@@ -14,7 +14,9 @@ class ShouldRun16KbSmokeTest(unittest.TestCase):
         for path in (
             "app/src/main/cpp/stockfish_jni.cpp",
             "app/src/main/java/com/example/chessmentor/data/engine/StockfishEngine.kt",
+            "app/src/androidTest/java/com/example/chessmentor/data/engine/StockfishSearchTest.kt",
             "app/src/main/jniLibs/arm64-v8a/libstockfish-lib.so",
+            "gradle.properties",
             "app/build.gradle.kts",
             "app/src/main/AndroidManifest.xml",
             ".github/scripts/fetch-nnue.sh",
@@ -46,6 +48,28 @@ class ShouldRun16KbSmokeTest(unittest.TestCase):
 
     def test_unknown_event_does_not_trigger_the_job(self):
         self.assertFalse(needs_16kb_smoke(event_name="schedule", ref="refs/heads/master"))
+
+    def test_coverage_modes_preserve_full_release_and_manual(self):
+        for event, ref, expected in (
+            ("push", "refs/heads/master", "smoke"),
+            ("pull_request", "refs/pull/1/merge", "smoke"),
+            ("push", "refs/tags/v1.2.3", "full"),
+            ("workflow_dispatch", "refs/heads/master", "full"),
+        ):
+            with self.subTest(event=event, ref=ref):
+                self.assertEqual(expected, coverage_mode(event_name=event, ref=ref, required=True))
+        self.assertEqual("none", coverage_mode(event_name="push", ref="refs/heads/master", required=False))
+        with self.assertRaises(ValueError):
+            coverage_mode(event_name="schedule", ref="refs/heads/master", required=True)
+
+    def test_workflow_connects_mode_to_verified_focused_engine_and_full_default(self):
+        from pathlib import Path
+        text = (Path(__file__).resolve().parents[1] / "workflows/android-ci.yml").read_text()
+        job = text.split("  page-size-16kb-smoke:", 1)[1]
+        self.assertIn("mode: ${{ steps.scope.outputs.mode }}", text)
+        self.assertIn("FOCUSED_PROBE_GROUP: ${{ needs.page-size-16kb-scope.outputs.mode == 'smoke' && 'engine' || '' }}", job)
+        self.assertIn('case "$COVERAGE_MODE" in', job)
+        self.assertIn('REQUIRE_16KB_PAGE_SIZE=true REQUIRE_VERIFIED_NNUE=true bash .github/scripts/run-device-tests.sh', job)
 
     @patch("should_run_16kb_smoke.subprocess.run")
     def test_pull_request_diff_uses_base_to_head_merge_range(self, run):

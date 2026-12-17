@@ -12,6 +12,7 @@ from pathlib import Path
 RELEVANT_PATHS = (
     "app/src/main/cpp/**",
     "app/src/main/java/com/example/chessmentor/data/engine/**",
+    "app/src/androidTest/java/com/example/chessmentor/data/engine/**",
     "app/src/main/jniLibs/**",
     "app/src/main/AndroidManifest.xml",
     "app/build.gradle.kts",
@@ -19,6 +20,7 @@ RELEVANT_PATHS = (
     "gradle/wrapper/**",
     "build.gradle.kts",
     "settings.gradle.kts",
+    "gradle.properties",
     ".github/workflows/android-ci.yml",
     ".github/scripts/should_run_16kb_smoke.py",
     ".github/scripts/run-device-tests.sh",
@@ -65,6 +67,17 @@ def needs_16kb_smoke(
     return False
 
 
+def coverage_mode(*, event_name: str, ref: str, required: bool) -> str:
+    """Select full release/manual coverage, a focused change check, or no job."""
+    if not required:
+        return "none"
+    if ref.startswith("refs/tags/v") or event_name == "workflow_dispatch":
+        return "full"
+    if event_name in {"push", "pull_request"}:
+        return "smoke"
+    raise ValueError(f"Unsupported event for required 16 KB coverage: {event_name}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
@@ -90,9 +103,10 @@ def main() -> int:
             before_sha=args.before_sha,
             paths=paths,
         )
+        mode = coverage_mode(event_name=args.event_name, ref=args.ref, required=run)
         with args.output.open("a", encoding="utf-8") as output:
-            output.write(f"run={'true' if run else 'false'}\n")
-        print(f"16 KB runtime smoke {'required' if run else 'not required'}; inspected {len(paths)} changed path(s)")
+            output.write(f"run={'true' if run else 'false'}\nmode={mode}\n")
+        print(f"16 KB runtime coverage: {mode}; inspected {len(paths)} changed path(s)")
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         print(f"16 KB smoke scope detection failed closed: {exc}", file=sys.stderr)
         return 1

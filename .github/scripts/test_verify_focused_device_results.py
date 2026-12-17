@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from verify_focused_device_results import GROUPS, TestReportError, verify
+from verify_focused_device_results import GROUPS, REQUIRED_METHODS, TestReportError, verify
 
 
 class FocusedDeviceResultsTest(unittest.TestCase):
@@ -62,8 +62,20 @@ class FocusedDeviceResultsTest(unittest.TestCase):
         with self.assertRaisesRegex(TestReportError, 'Unsupported'):
             verify('not-a-group', self.reports, self.root)
 
+    def test_required_smoke_methods_cannot_disappear_from_source(self):
+        self.write_report([('example.FocusedTest', 'first', ''), ('example.FocusedTest', 'second', '')])
+        with patch.dict(REQUIRED_METHODS, {'sample': {'first', 'essentialSearch'}}):
+            with self.assertRaisesRegex(TestReportError, 'missing required smoke methods'):
+                verify('sample', self.reports, self.root)
+
 class FocusedScriptIntegrationTest(unittest.TestCase):
-    def test_focused_flag_runs_exact_class_and_rejects_incomplete_results(self):
+    def test_focused_library_selection(self):
+        self.check_focused_selection('library')
+
+    def test_focused_engine_selection(self):
+        self.check_focused_selection('engine')
+
+    def check_focused_selection(self, group):
         import os
         import re
         import shutil
@@ -78,7 +90,7 @@ class FocusedScriptIntegrationTest(unittest.TestCase):
             for name in ('run-device-tests.sh', 'device_test_diagnostics.py', 'capture_device_events.py',
                          'verify_test_results.py', 'verify_focused_device_results.py'):
                 shutil.copy(scripts / name, target / name)
-            class_name, source_path = GROUPS['library']
+            class_name, source_path = GROUPS[group]
             dest = root / source_path
             dest.parent.mkdir(parents=True)
             shutil.copy(repository / source_path, dest)
@@ -94,7 +106,7 @@ class FocusedScriptIntegrationTest(unittest.TestCase):
                               'mkdir -p app/build/outputs/androidTest-results/connected\n'
                               'cp fixture.xml app/build/outputs/androidTest-results/connected/TEST-device.xml\n')
             gradle.chmod(0o755)
-            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', FOCUSED_PROBE_GROUP='library',
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', FOCUSED_PROBE_GROUP=group,
                        REQUIRE_16KB_PAGE_SIZE='false', REQUIRE_VERIFIED_NNUE='false')
             command = ['bash', str(target / 'run-device-tests.sh')]
             run = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
@@ -103,6 +115,13 @@ class FocusedScriptIntegrationTest(unittest.TestCase):
                           (root / 'gradle-args.txt').read_text())
             self.assertIn(f'Verified all {len(methods)} tests', run.stdout)
 
+            # The empty selection used for manual/release must not pass a class filter.
+            env['FOCUSED_PROBE_GROUP'] = ''
+            run = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+            self.assertNotIn('android.testInstrumentationRunnerArguments.class=',
+                             (root / 'gradle-args.txt').read_text())
+            env['FOCUSED_PROBE_GROUP'] = group
             fixture.write_text('<testsuite tests="1"><testcase classname="wrong" name="fake"/></testsuite>')
             run = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
             self.assertNotEqual(0, run.returncode)
