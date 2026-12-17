@@ -140,7 +140,19 @@ jobs:
 
       - name: Run Python preflight & CI script tests
         run: |
-          python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
+          set -o pipefail
+          python3 -m unittest discover -s .github/scripts -p "test_*.py" -v 2>&1 | tee /tmp/ci-python-tests.log || {
+            status=$?
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/ci-python-tests.log').read_text(encoding='utf-8', errors='replace')
+          start = text.find('======================================================================')
+          details = (text[start:] if start >= 0 else '\n'.join(text.splitlines()[-35:]))[-14000:]
+          escaped = details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::error title=PythonCI::{0}'.format(escaped))
+          PY
+            exit "$status"
+          }
           python3 .github/scripts/ci_preflight.py
 
       - name: Set up JDK 17
