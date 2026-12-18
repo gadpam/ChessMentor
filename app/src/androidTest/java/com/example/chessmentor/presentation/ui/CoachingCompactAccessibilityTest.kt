@@ -121,6 +121,15 @@ class CoachingCompactAccessibilityTest {
             failure.message?.contains("Text exceeds") == true || failure.message?.contains("Text is ellipsized") == true)
     }
 
+    @Test fun layoutCheckRejectsClippedSingleLineText() {
+        val text = "Длинная подпись без переноса"
+        ui.setContent {
+            Text(text, modifier = Modifier.width(40.dp), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+        }
+        val failure = assertThrows(AssertionError::class.java) { assertTextLayoutFits(text) }
+        assertTrue("Expected overflow, got: ${failure.message}", failure.message?.contains("Text exceeds") == true)
+    }
+
     private fun assertTextLayoutFits(text: String) {
         val layouts = mutableListOf<TextLayoutResult>()
         ui.onNodeWithText(text, useUnmergedTree = true)
@@ -131,7 +140,11 @@ class CoachingCompactAccessibilityTest {
         val layout = layouts.single()
         val dimensions = "size=${layout.size}, constraints=${layout.layoutInput.constraints}, " +
             "lineWidths=${(0 until layout.lineCount).map { layout.getLineRight(it) - layout.getLineLeft(it) }}"
-        assertFalse("Text exceeds its layout width: $text ($dimensions)", layout.didOverflowWidth)
+        // didOverflowWidth compares the paragraph's constraint width, which can
+        // exceed the measured text size even when the actual lines fit. Check
+        // line bounds instead; allow one pixel for glyph/layout rounding.
+        assertFalse("Text exceeds its layout width: $text ($dimensions)",
+            (0 until layout.lineCount).any { layout.getLineLeft(it) < -1f || layout.getLineRight(it) > layout.size.width + 1f })
         assertFalse("Text exceeds its layout height: $text ($dimensions)", layout.didOverflowHeight)
         assertFalse("Text is ellipsized: $text ($dimensions)", (0 until layout.lineCount).any(layout::isLineEllipsized))
     }
