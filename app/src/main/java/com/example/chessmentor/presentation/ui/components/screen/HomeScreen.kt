@@ -762,6 +762,7 @@ fun DailyPuzzleWidget(
             BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
                 val fontScale = LocalDensity.current.fontScale
                 val stackVertically = maxWidth < (265 * fontScale).dp
+                val compactBoardSize = minOf(160.dp, maxWidth)
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (stackVertically) {
                         Column(
@@ -773,7 +774,7 @@ fun DailyPuzzleWidget(
                                 board = board, theme = boardTheme, flipped = !puzzle.isWhiteToMove,
                                 animateMove = false, showCoordinates = false, onSquareClick = null,
                                 modifier = Modifier
-                                    .size(minOf(160.dp, maxWidth))
+                                    .size(compactBoardSize)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(role = Role.Button, onClickLabel = dailyAction, onClick = onClick)
                                     .semantics { contentDescription = "Позиция задачи дня. $sidePrompt" }
