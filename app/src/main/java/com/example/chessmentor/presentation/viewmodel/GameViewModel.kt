@@ -77,7 +77,8 @@ class GameViewModel(
     private val container: AppContainer,
     private val analyzeGame: AnalyzeGameUseCase = container.analyzeGameUseCase,
     private val observeGames: (Long) -> Flow<List<Game>> = container::observeUserGames,
-    private val uploadGames: UploadGameUseCase = container.uploadGameUseCase
+    private val uploadGames: UploadGameUseCase = container.uploadGameUseCase,
+    private val findLibraryUser: suspend (Long) -> User? = { container.userRepository.findById(it) }
 ) : ViewModel() {
 
     companion object {
@@ -249,7 +250,6 @@ class GameViewModel(
                     if (unconfirmedLibraryWrite) {
                         pendingLibraryRefresh.value = true
                     }
-                    isLoadingLibrary.value = false
                     message.value = "Ошибка загрузки партий: ${e.message ?: "сбой чтения базы данных"}"
                     Log.e(TAG, "Error observing user games", e)
                 }
@@ -397,34 +397,38 @@ class GameViewModel(
                     "Ошибка импорта Chess.com: ${e.localizedMessage ?: "сбой записи"}"
                 }
             } finally {
-                isImporting.value = false
-                if (currentUser.value?.id == userId) {
-                    val confirmedCount = priorPartialSaved + saved + duplicates
-                    val alreadyDelivered = confirmedCount > 0 &&
-                        libraryRevision > startRevision &&
-                        !libraryRefreshError.value &&
-                        libraryJob?.isActive == true
-                    if (confirmedCount > 0 && !alreadyDelivered) {
-                        unconfirmedLibraryWrite = true
-                        pendingLibraryRefresh.value = true
-                    }
-                    val refreshed = refreshLibraryDataInternal(userId)
-                    if (!refreshed || libraryRefreshError.value) {
-                        if (confirmedCount > 0) {
+                // Keep the import busy until its library refresh and callback finish.
+                try {
+                    if (currentUser.value?.id == userId) {
+                        val confirmedCount = priorPartialSaved + saved + duplicates
+                        val alreadyDelivered = confirmedCount > 0 &&
+                            libraryRevision > startRevision &&
+                            !libraryRefreshError.value &&
+                            libraryJob?.isActive == true
+                        if (confirmedCount > 0 && !alreadyDelivered) {
                             unconfirmedLibraryWrite = true
                             pendingLibraryRefresh.value = true
-                            val savedNotice = priorPartialSaved + saved
-                            if (!message.value.startsWith("Ошибка: Частичный импорт")) {
-                                message.value = if (savedNotice > 0) {
-                                    "Ошибка: Партии сохранены ($savedNotice), но не удалось обновить список библиотеки."
-                                } else {
-                                    "Ошибка: Не удалось обновить список библиотеки."
+                        }
+                        val refreshed = refreshLibraryDataInternal(userId)
+                        if (!refreshed || libraryRefreshError.value) {
+                            if (confirmedCount > 0) {
+                                unconfirmedLibraryWrite = true
+                                pendingLibraryRefresh.value = true
+                                val savedNotice = priorPartialSaved + saved
+                                if (!message.value.startsWith("Ошибка: Частичный импорт")) {
+                                    message.value = if (savedNotice > 0) {
+                                        "Ошибка: Партии сохранены ($savedNotice), но не удалось обновить список библиотеки."
+                                    } else {
+                                        "Ошибка: Не удалось обновить список библиотеки."
+                                    }
                                 }
                             }
+                        } else if (succeeded && confirmedCount > 0) {
+                            onImportedToLibrary()
                         }
-                    } else if (succeeded && confirmedCount > 0) {
-                        onImportedToLibrary()
                     }
+                } finally {
+                    isImporting.value = false
                 }
             }
         }
@@ -726,7 +730,7 @@ class GameViewModel(
      */
     fun refreshLibrary(onRefreshed: () -> Unit = {}) {
         val userId = currentUser.value?.id ?: return
-        if (isLoadingLibrary.value) return
+        if (isLoadingLibrary.value || isImporting.value) return
         isLoadingLibrary.value = true
         viewModelScope.launch {
             val ok = refreshLibraryDataInternal(userId)
@@ -748,7 +752,7 @@ class GameViewModel(
         libraryRefreshError.value = false
         val startedObserver = ensureLibraryObserver(userId)
         return try {
-            val userFromDb = container.userRepository.findById(userId)
+            val userFromDb = findLibraryUser(userId)
             if (currentUser.value?.id != userId) return false
             if (userFromDb != null) {
                 currentUser.value = userFromDb

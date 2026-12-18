@@ -10,6 +10,14 @@ android {
     compileSdk = 34
     ndkVersion = "26.1.10909125"
 
+    // With AGP 8.2, use compressed JNI packaging; the ELF itself is still built with 16 KB LOAD alignment.
+    // PackageManager extracts the compressed library, avoiding reliance on APK entry alignment support.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")

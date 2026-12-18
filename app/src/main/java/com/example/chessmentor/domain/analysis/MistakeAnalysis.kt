@@ -26,7 +26,10 @@ data class MistakeAnalysis(
     val punishmentLine: List<String>,
 
     // Теги для кластеризации похожих позиций
-    val patternTags: Set<String> = emptySet()
+    val patternTags: Set<String> = emptySet(),
+
+    // Только проверенный ответ соперника после уже сделанного хода; не решение задачи.
+    val verifiedMateResponse: VerifiedMateResponse? = null
 ) {
     /**
      * Нужно ли показывать блок "Лучше было..."?

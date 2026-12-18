@@ -1,0 +1,2 @@
+# Rules-valid FEN and UCI validation for the optional benchmark preparation tool.
+chess==1.11.2

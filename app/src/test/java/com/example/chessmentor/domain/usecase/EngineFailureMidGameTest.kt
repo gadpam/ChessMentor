@@ -49,7 +49,13 @@ class EngineFailureMidGameTest {
         override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int): AnalysisLine? {
             calls++
             return if (calls <= 2) {
-                AnalysisLine(bestMove = "e2e4", score = 20, mateIn = null, principalVariation = emptyList())
+                AnalysisLine(
+                    bestMove = "e2e4",
+                    score = 20,
+                    mateIn = null,
+                    principalVariation = emptyList(),
+                    depth = depthLimit
+                )
             } else {
                 null
             }
@@ -193,6 +199,44 @@ class EngineFailureMidGameTest {
         // Никакие analysed moves / ошибки не сохранились: анализ прервался до saveAll.
         assertNull(analyzedMoveRepo.savedAll)
         assertNull(mistakeRepo.savedAll)
+    }
+
+    @Test
+    fun `bounded or too shallow initial score refuses to classify the game`() = runBlocking {
+        for (isBounded in listOf(false, true)) {
+            val engine = object : ChessEngine {
+                override suspend fun init() = true
+                override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) = AnalysisLine(
+                    bestMove = "e2e4",
+                    score = 20,
+                    mateIn = null,
+                    principalVariation = emptyList(),
+                    depth = if (isBounded) depthLimit else depthLimit - 1,
+                    bound = if (isBounded) "lowerbound" else null
+                )
+                override suspend fun evaluate(fen: String, depthLimit: Int) = 20
+                override suspend fun getBestMove(fen: String, depthLimit: Int) = "e2e4"
+                override suspend fun setOption(name: String, value: String) = Unit
+                override fun stop() = Unit
+                override fun destroy() = Unit
+            }
+            val gameRepo = FakeGameRepository()
+            val mistakeRepo = FakeMistakeRepository()
+            val analyzedRepo = FakeAnalyzedMoveRepository()
+            val useCase = AnalyzeGameUseCase(
+                gameRepository = gameRepo,
+                mistakeRepository = mistakeRepo,
+                analyzedMoveRepository = analyzedRepo,
+                userRepository = FakeUserRepository(),
+                chessEngine = engine,
+                engineSettingsRepository = FakeEngineSettingsRepository()
+            )
+
+            assertTrue(useCase.execute(AnalyzeGameUseCase.Input(gameId = 70L)) is AnalyzeGameUseCase.Result.Error)
+            assertEquals(AnalysisStatus.FAILED, gameRepo.lastUpdated?.analysisStatus)
+            assertNull(mistakeRepo.savedAll)
+            assertNull(analyzedRepo.savedAll)
+        }
     }
 
     @Test
@@ -343,7 +387,13 @@ class EngineFailureMidGameTest {
             override val status: StateFlow<EngineStatus> = MutableStateFlow(EngineStatus.Ready()).asStateFlow()
             override suspend fun init(): Boolean = true
             override suspend fun getBestMoveWithLine(fen: String, depthLimit: Int) =
-                AnalysisLine(bestMove = "e2e4", score = 20, mateIn = null, principalVariation = emptyList())
+                AnalysisLine(
+                    bestMove = "e2e4",
+                    score = 20,
+                    mateIn = null,
+                    principalVariation = emptyList(),
+                    depth = depthLimit
+                )
             override suspend fun evaluate(fen: String, depthLimit: Int) = 20
             override suspend fun getBestMove(fen: String, depthLimit: Int) = "e2e4"
             override suspend fun setOption(name: String, value: String) = Unit

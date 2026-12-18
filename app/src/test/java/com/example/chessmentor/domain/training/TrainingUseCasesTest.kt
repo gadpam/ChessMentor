@@ -16,6 +16,7 @@ import com.example.chessmentor.domain.entity.SkillLevel
 import com.example.chessmentor.domain.entity.TacticalPattern
 import com.example.chessmentor.domain.entity.TacticalTheme
 import com.example.chessmentor.domain.entity.User
+import com.example.chessmentor.domain.engine.EngineAnalysisProfile
 import com.example.chessmentor.domain.repository.AnalyzedMoveRepository
 import com.example.chessmentor.domain.repository.ExerciseRepository
 import com.example.chessmentor.domain.repository.GameRepository
@@ -568,7 +569,8 @@ class TrainingUseCasesTest {
                     bestMove = "d5c7",
                     score = 500,
                     mateIn = null,
-                    principalVariation = listOf("d5c7", "e8d7", "c7a8", "b7b6") // 4 полухода -> должно стать 3!
+                    principalVariation = listOf("d5c7", "e8d7", "c7a8", "b7b6"), // 4 полухода -> должно стать 3!
+                    depth = EngineAnalysisProfile.PUZZLE_GENERATION_DEPTH
                 )
             )
         )

@@ -9,6 +9,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.security.MessageDigest
+import com.example.chessmentor.data.engine.WdlStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -166,6 +167,14 @@ class EngineStatusAndNnueTest {
         assertTrue(ready.isReady && !ready.isBusy && !ready.isError)
         assertTrue(ready.formattedSummary().contains("68.0 МБ"))
         assertTrue(ready.formattedSummary().contains("SHA-256 ✓"))
+    }
+
+    @Test
+    fun wdlStats_requiresNonNegativePermilleValuesSummingToOneThousand() {
+        assertTrue(WdlStats(250, 500, 250).isValid())
+        assertTrue(WdlStats(0, 1000, 0).isValid())
+        assertFalse(WdlStats(-1, 1001, 0).isValid())
+        assertFalse(WdlStats(250, 500, 249).isValid())
     }
 
     @Test

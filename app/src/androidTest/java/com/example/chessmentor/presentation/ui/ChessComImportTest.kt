@@ -131,6 +131,10 @@ class ChessComImportTest {
         )
         val uid = requireNotNull(user.id)
         val failLibraryRead = AtomicBoolean(true)
+        val blockImportRefresh = AtomicBoolean(false)
+        val refreshReadStarted = CompletableDeferred<Unit>()
+        val failedImportObserver = CompletableDeferred<Unit>()
+        val releaseRefreshRead = CompletableDeferred<Unit>()
         val engineCalls = AtomicInteger(0)
         val spyEngine = object : ChessEngine by container.chessEngine {
             override suspend fun init(): Boolean {
@@ -176,10 +180,18 @@ class ChessComImportTest {
                     observeGames = { id ->
                         flow {
                             if (failLibraryRead.get()) {
+                                if (blockImportRefresh.get()) failedImportObserver.complete(Unit)
                                 throw IOException("Simulated library read failure")
                             }
                             container.observeUserGames(id).collect { emit(it) }
                         }
+                    },
+                    findLibraryUser = { id ->
+                        if (blockImportRefresh.get()) {
+                            refreshReadStarted.complete(Unit)
+                            releaseRefreshRead.await()
+                        }
+                        container.userRepository.findById(id)
                     }
                 ) as T
         }
@@ -209,9 +221,23 @@ class ChessComImportTest {
                 while (withContext(Dispatchers.Main) { vm.isLoadingLibrary.value }) delay(20)
             }
 
+            blockImportRefresh.set(true)
             withContext(Dispatchers.Main) {
                 vm.importChessComGames(uid, archiveGames) { navigated++ }
             }
+            withTimeout(15_000L) {
+                refreshReadStarted.await()
+                failedImportObserver.await()
+            }
+            // Even after the observer fails, the import's refresh still owns both
+            // busy flags. A retry during that refresh must not start a second one.
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.isImporting.value)
+                assertTrue(vm.isLoadingLibrary.value)
+                vm.refreshLibrary { navigated++ }
+            }
+            blockImportRefresh.set(false)
+            releaseRefreshRead.complete(Unit)
             withTimeout(15_000L) {
                 while (withContext(Dispatchers.Main) { vm.isImporting.value || vm.isLoadingLibrary.value }) delay(20)
             }

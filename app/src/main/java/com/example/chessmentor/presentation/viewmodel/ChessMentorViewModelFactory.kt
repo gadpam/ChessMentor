@@ -18,7 +18,7 @@ class ChessMentorViewModelFactory(
             modelClass.isAssignableFrom(GameViewModel::class.java) ->
                 GameViewModel(container) as T
             modelClass.isAssignableFrom(BoardViewModel::class.java) ->
-                BoardViewModel() as T
+                BoardViewModel(container.persistRetryPositionUseCase) as T
             modelClass.isAssignableFrom(TrainingViewModel::class.java) ->
                 TrainingViewModel(container) as T
             modelClass.isAssignableFrom(StatisticsViewModel::class.java) ->

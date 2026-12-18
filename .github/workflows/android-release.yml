@@ -12,11 +12,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  JAVA_VERSION: "17"
   SIGNING_BUILD_TOOLS_VERSION: "35.0.0"
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       name: ${{ steps.tag.outputs.version_name }}
@@ -40,7 +41,7 @@ jobs:
 
   draft:
     needs: [ci, version]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: android-release
     permissions:
@@ -49,12 +50,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: chessmentor-apks
           path: artifacts
       - name: Prepare Android signing tools
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;${SIGNING_BUILD_TOOLS_VERSION}"'
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          set -o pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;${SIGNING_BUILD_TOOLS_VERSION}"
       - name: Align, sign and verify the tested release APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -67,14 +77,14 @@ jobs:
       - name: Collect R8 mapping & native debug symbols for release crash analysis
         run: |
           set -euo pipefail
-          if [[ -f artifacts/mapping/release/mapping.txt ]]; then
-            cp artifacts/mapping/release/mapping.txt "ChessMentor-$GITHUB_REF_NAME-mapping.txt"
-            sha256sum "ChessMentor-$GITHUB_REF_NAME-mapping.txt" > "ChessMentor-$GITHUB_REF_NAME-mapping.txt.sha256"
-          fi
-          if [[ -f artifacts/native-debug-symbols/release/native-debug-symbols.zip ]]; then
-            cp artifacts/native-debug-symbols/release/native-debug-symbols.zip "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip"
-            sha256sum "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip" > "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip.sha256"
-          fi
+          mapping="artifacts/mapping/release/mapping.txt"
+          symbols="artifacts/native-debug-symbols/release/native-debug-symbols.zip"
+          test -s "$mapping" || { echo "Missing required R8 mapping: $mapping" >&2; exit 1; }
+          test -s "$symbols" || { echo "Missing required native symbols: $symbols" >&2; exit 1; }
+          cp "$mapping" "ChessMentor-$GITHUB_REF_NAME-mapping.txt"
+          sha256sum "ChessMentor-$GITHUB_REF_NAME-mapping.txt" > "ChessMentor-$GITHUB_REF_NAME-mapping.txt.sha256"
+          cp "$symbols" "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip"
+          sha256sum "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip" > "ChessMentor-$GITHUB_REF_NAME-native-debug-symbols.zip.sha256"
       - name: Create draft (never publish or overwrite an existing release)
         env:
           GH_TOKEN: ${{ github.token }}

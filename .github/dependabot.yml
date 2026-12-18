@@ -16,15 +16,11 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 5
+    # Keep library updates independent so an incompatible AndroidX release does
+    # not hide or block otherwise safe dependency updates in the same PR.
+    open-pull-requests-limit: 8
     groups:
-      androidx-compose:
-        patterns:
-          - "androidx.compose*"
-          - "androidx.activity*"
-          - "androidx.lifecycle*"
-          - "androidx.navigation*"
-      gradle-and-plugins:
+      android-build-toolchain:
         patterns:
           - "com.android.tools*"
           - "org.jetbrains.kotlin*"

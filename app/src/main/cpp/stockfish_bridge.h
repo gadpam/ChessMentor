@@ -16,9 +16,11 @@
 #define CHESSMENTOR_STOCKFISH_BRIDGE_H
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace Stockfish {
 class Engine;
@@ -39,6 +41,11 @@ class StockfishBridge {
         std::string bestMove;  // UCI, например "e2e4"
         int         score = 0; // см. соглашения выше
         std::string pv;        // ходы UCI через пробел
+        int         depth = 0;
+        std::string bound;     // пусто для точной оценки, иначе lowerbound / upperbound
+        int         wdlWin = -1;
+        int         wdlDraw = -1;
+        int         wdlLoss = -1;
     };
 
     StockfishBridge();
@@ -71,6 +78,10 @@ class StockfishBridge {
 
     AnalysisLine bestLine(const std::string& fen, int depth);
 
+    // Несколько сильных линий с WDL (промилле, перспектива стороны, которая ходит).
+    // MultiPV временно устанавливается для поиска и всегда возвращается к 1.
+    std::vector<AnalysisLine> multiLines(const std::string& fen, int depth, int count);
+
     // Прерывает текущий поиск (можно вызывать из любого потока без блокировки на search).
     void stop();
 
@@ -79,14 +90,17 @@ class StockfishBridge {
 
    private:
     struct SearchResult {
-        bool        hasScore = false;
-        int         score    = 0;
-        std::string pv;
-        std::string bestMove;
+        bool                     hasScore = false;
+        int                      score    = 0;
+        std::string              pv;
+        std::string              bestMove;
+        int                      linesDepth = 0;
+        std::vector<AnalysisLine> lines;
     };
 
     // Запускает поиск на заданной глубине и возвращает собранный результат.
-    bool search(const std::string& fen, int depth, SearchResult& out);
+    bool search(const std::string& fen, int depth, SearchResult& out, int multiPv = 1,
+                bool showWdl = false);
     void destroyLocked();
 
     mutable std::mutex                 opMutex_;

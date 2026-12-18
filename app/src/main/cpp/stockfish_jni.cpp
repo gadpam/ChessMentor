@@ -97,8 +97,8 @@ Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMove(JNIEn
     return toJString(env, move);
 }
 
-// Формат результата: "<bestMove>\t<score>\t<pv>", разбирается в decodeAnalysisLine.
-// В терминальных позициях (мат/пат) bestMove и pv пустые, но score передаётся.
+// Формат результата: "<bestMove>\t<score>\t<pv>\t<depth>\t<bound>", разбирается в decodeAnalysisLine.
+// В терминальных позициях (мат/пат) bestMove и pv пустые, score передаётся, depth может быть 0.
 JNIEXPORT jstring JNICALL
 Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMoveWithLine(
   JNIEnv* env, jobject /*thiz*/, jstring fen, jint depth) {
@@ -106,7 +106,28 @@ Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetBestMoveWithLi
     if (!line.ok)
         return nullptr;
 
-    const std::string encoded = line.bestMove + "\t" + std::to_string(line.score) + "\t" + line.pv;
+    const std::string encoded = line.bestMove + "\t" + std::to_string(line.score) + "\t" + line.pv + "\t"
+                               + std::to_string(line.depth) + "\t" + line.bound;
+    return toJString(env, encoded);
+}
+
+// One line per candidate; fields are bestMove, score, PV, depth, bound, W/D/L.
+JNIEXPORT jstring JNICALL
+Java_com_example_chessmentor_data_engine_StockfishEngine_nativeGetMultiPvLines(
+  JNIEnv* env, jobject /*thiz*/, jstring fen, jint depth, jint count) {
+    const auto lines = bridge().multiLines(toStdString(env, fen), depth, count);
+    if (lines.empty())
+        return nullptr;
+
+    std::string encoded;
+    for (const auto& line : lines) {
+        if (!encoded.empty())
+            encoded += '\n';
+        encoded += line.bestMove + "\t" + std::to_string(line.score) + "\t" + line.pv + "\t"
+                 + std::to_string(line.depth) + "\t" + line.bound + "\t"
+                 + std::to_string(line.wdlWin) + "\t" + std::to_string(line.wdlDraw) + "\t"
+                 + std::to_string(line.wdlLoss);
+    }
     return toJString(env, encoded);
 }
 
