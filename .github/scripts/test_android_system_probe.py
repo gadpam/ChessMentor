@@ -35,6 +35,9 @@ case "$*" in
   "shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
     if [[ "${FAKE_QUERY_FAILURE:-no}" == yes ]]; then exit 4; fi
     echo 'com.android.launcher/.Launcher' ;;
+  "shell cmd package query-services --brief -a android.speech.RecognitionService")
+    if [[ "${FAKE_SERVICE_QUERY_FAILURE:-no}" == yes ]]; then exit 5; fi
+    if [[ "${FAKE_NO_SERVICES:-no}" == yes ]]; then echo 'No services found'; else echo 'com.android.test/.RecognitionService'; fi ;;
   "shell getprop ro.build.fingerprint") echo 'test/fingerprint' ;;
   "logcat -b all -v threadtime") echo 'Fatal signal 11 in system_server' ;;
   *) echo ok ;;
@@ -62,8 +65,16 @@ esac
         self.assertIn('Completed 2 iterations without system_server PID change', run.stdout)
         self.assertEqual(2, commands.count('shell device_config get activity_manager max_cached_processes'))
         self.assertEqual(2, commands.count('shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'))
+        self.assertEqual(2, commands.count('shell cmd package query-services --brief -a android.speech.RecognitionService'))
         self.assertEqual(3, commands.count('shell pidof system_server'))
         self.assertIn('test/fingerprint', environment)
+        self.assertIn('com.android.test/.RecognitionService', environment)
+
+    def test_empty_service_query_is_valid(self):
+        run, commands, environment = self.run_probe(FAKE_NO_SERVICES='yes')
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertEqual(2, commands.count('shell cmd package query-services --brief -a android.speech.RecognitionService'))
+        self.assertIn('No services found', environment)
 
     def test_detects_restart_not_just_command_success(self):
         run, _, _ = self.run_probe(FAKE_RESTART='yes')
@@ -80,7 +91,8 @@ esac
                 self.assertIn(expected, run.stdout)
 
     def test_command_failure_is_not_reported_as_a_success(self):
-        for override in ({'FAKE_COMMAND_FAILURE': 'yes'}, {'FAKE_QUERY_FAILURE': 'yes'}):
+        for override in ({'FAKE_COMMAND_FAILURE': 'yes'}, {'FAKE_QUERY_FAILURE': 'yes'},
+                         {'FAKE_SERVICE_QUERY_FAILURE': 'yes'}):
             with self.subTest(override=override):
                 run, _, _ = self.run_probe(**override)
                 self.assertNotEqual(0, run.returncode)

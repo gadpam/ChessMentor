@@ -91,6 +91,13 @@ for ((i=1; i<=iterations; i++)); do
   # this is a system-service control, not a replay of ChessMentor's workload.
   timeout 15s adb shell cmd package query-activities --brief \
     -a android.intent.action.MAIN -c android.intent.category.LAUNCHER > /dev/null
+  # Querying services exercises the same broad PackageManager API seen in a
+  # crash stack, but the original caller, intent and flags are not known.
+  services=$(timeout 15s adb shell cmd package query-services --brief \
+    -a android.speech.RecognitionService)
+  if ((i == 1)); then
+    printf '=== First service query (empty results are valid) ===\n%s\n' "$services" >> "${log_dir}/environment.txt"
+  fi
   timeout 15s adb shell settings get global development_settings_enabled > /dev/null
   timeout 15s adb shell device_config get activity_manager max_cached_processes > /dev/null
   timeout 15s adb shell cmd appops get com.android.shell > /dev/null
