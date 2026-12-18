@@ -1,6 +1,7 @@
 package com.example.chessmentor.presentation.ui.components.screen
 
 import androidx.activity.compose.BackHandler
+import android.content.res.Configuration
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
@@ -85,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -555,102 +557,16 @@ fun TrainingScreen(
                     }
                 }
 
-                BoxWithConstraints(
+                TrainingBoardArea(
+                    uiState = uiState,
+                    isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE,
+                    boardSlot = boardSlot,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                         .padding(start = startInset, end = endInset)
                         .padding(horizontal = 10.dp)
-                ) {
-                    val isCompactLandscape = maxWidth > maxHeight && maxHeight < 460.dp
-                    val isVeryShortPortrait = !isCompactLandscape && maxHeight < 280.dp
-
-                    when {
-                        isCompactLandscape -> {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    boardSlot(Modifier)
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(vertical = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
-                                        SmartSessionProgressBar(uiState = uiState)
-                                    }
-                                    ExerciseMetaStrip(uiState = uiState)
-                                    UnifiedFeedbackPanel(uiState = uiState)
-                                }
-                            }
-                        }
-
-                        isVeryShortPortrait -> {
-                            val scrollBoardSide = (maxWidth - 20.dp).coerceIn(180.dp, 280.dp)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
-                                    SmartSessionProgressBar(uiState = uiState)
-                                }
-                                ExerciseMetaStrip(uiState = uiState)
-                                boardSlot(Modifier.size(scrollBoardSide))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    UnifiedFeedbackPanel(uiState = uiState)
-                                }
-                            }
-                        }
-
-                        else -> {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
-                                    SmartSessionProgressBar(uiState = uiState)
-                                }
-                                ExerciseMetaStrip(uiState = uiState)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    boardSlot(Modifier)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    UnifiedFeedbackPanel(uiState = uiState)
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
     }
@@ -671,6 +587,61 @@ fun TrainingScreen(
             },
             onDismiss = { pendingPromotion = null }
         )
+    }
+}
+
+/** The available body can be wider than tall even on a portrait phone. */
+@Composable
+internal fun TrainingBoardArea(
+    uiState: TrainingUiState,
+    isLandscape: Boolean,
+    boardSlot: @Composable (Modifier) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier) {
+        if (isLandscape && maxWidth > maxHeight && maxHeight < 460.dp) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center) {
+                    boardSlot(Modifier)
+                }
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                        .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrainingBoardDetails(uiState)
+                }
+            }
+        } else {
+            // Use the full available width where possible, but keep the complete
+            // board visible when the fixed controls leave a short viewport.
+            val boardSide = minOf(maxWidth, maxHeight, 480.dp)
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                boardSlot(Modifier.size(boardSide))
+                TrainingBoardDetails(uiState)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrainingBoardDetails(uiState: TrainingUiState) {
+    if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
+        SmartSessionProgressBar(uiState = uiState)
+    }
+    ExerciseMetaStrip(uiState = uiState)
+    UnifiedFeedbackPanel(uiState = uiState)
+    if ((uiState.isSolved || uiState.isSolutionRevealed) && !uiState.isFreeAnalysisMode) {
+        SolutionResultInlineCard(uiState = uiState)
     }
 }
 
@@ -1389,7 +1360,6 @@ internal fun BottomControlPanel(
                         }
                     }
                 } else {
-                    SolutionResultInlineCard(uiState = uiState)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1520,8 +1490,6 @@ internal fun SolutionResultInlineCard(uiState: TrainingUiState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 132.dp)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1534,29 +1502,20 @@ internal fun SolutionResultInlineCard(uiState: TrainingUiState) {
                 )
             }
             if (motif != null || schedule != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (motif != null) {
                         Text(
                             text = "Мотив: $motif",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f, fill = false),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     if (schedule != null) {
                         Text(
                             text = schedule,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
