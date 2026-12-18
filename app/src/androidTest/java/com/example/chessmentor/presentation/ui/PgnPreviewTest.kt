@@ -1,6 +1,12 @@
 package com.example.chessmentor.presentation.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
@@ -22,6 +28,29 @@ class PgnPreviewTest {
     private val vm = GameViewModel(AppContainer.getInstance(InstrumentationRegistry.getInstrumentation().targetContext))
     private val first = "[White \"Rival\"]\n[Black \"Tester\"]\n[TimeControl \"180+2\"]\n\n1. e4 e5 *"
     private val second = "[White \"Tester\"]\n[Black \"Other\"]\n\n1. d4 d5 *"
+
+    @Test fun pgnSourceActionsRemainSeparateAtLargeFont() {
+        val calls = mutableListOf<String>()
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                Box(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    UploadForm(
+                        pgnInput = first, preview = null, selectedColor = ChessColor.WHITE,
+                        timeControl = "", usernameHint = "", isLoading = false,
+                        onPasteFromClipboard = { calls.add("paste") },
+                        onPickFile = { calls.add("file") }, onClear = { calls.add("clear") },
+                        onPgnChange = {}, onColorChange = {}, onTimeControlChange = {},
+                        onUsernameHintChange = {}, onUploadAndAnalyze = {}, onSaveToLibrary = {},
+                        onImportBatch = {}
+                    )
+                }
+            }
+        }
+        ui.onNodeWithText("Вставить").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithText("Файл .pgn").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithText("Очистить PGN").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { assertEquals(listOf("paste", "file", "clear"), calls) }
+    }
 
     @Test fun editingReplacesNamesAutoColorClockAndFileOrigin() {
         ui.setContent { androidx.compose.material3.Text(vm.timeControl.value) }

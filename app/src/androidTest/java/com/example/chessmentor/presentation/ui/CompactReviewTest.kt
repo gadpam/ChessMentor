@@ -14,6 +14,7 @@ import com.example.chessmentor.presentation.ui.components.navigation.ChessMentor
 import com.example.chessmentor.presentation.ui.components.screen.RetryMistakePanel
 import com.example.chessmentor.presentation.viewmodel.RetryMistakeUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -33,6 +34,35 @@ class CompactReviewTest {
             ui.onNodeWithText(label).assertIsSelected()
         }
         ui.onNodeWithText("Загрузить").assertDoesNotExist()
+    }
+
+    @Test fun solvedRetryPrioritizesContinuationBeforeOptionalActions() {
+        var continued = false
+        var saved = false
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                Box(Modifier.width(320.dp)) {
+                    RetryMistakePanel(
+                        state = RetryMistakeUiState(
+                            0, 1, ChessColor.WHITE, true, "", "a4", "e2e4", "e4",
+                            isSolved = true, feedback = "Верно!"
+                        ),
+                        onHint = {}, onShowLine = null, onPracticeInTrainer = null,
+                        onContinueGame = { continued = true }, onCancel = {},
+                        onSaveToRepetition = { saved = true }
+                    )
+                }
+            }
+        }
+        val next = ui.onNodeWithText("Дальше").assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        val save = ui.onNodeWithText("Сохранить к повторению").fetchSemanticsNode().boundsInRoot
+        ui.runOnIdle { assertTrue(next.top < save.top) }
+        ui.onNodeWithText("Сохранить к повторению").performClick()
+        ui.onNodeWithText("Дальше").performClick()
+        ui.runOnIdle {
+            assertEquals(true, saved)
+            assertEquals(true, continued)
+        }
     }
 
     @Test fun hintRevealAndContinuationAreDistinctStates() {

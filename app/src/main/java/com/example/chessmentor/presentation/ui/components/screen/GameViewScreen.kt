@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalette
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +27,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1016,19 +1017,22 @@ internal fun ReviewTopHeaderBar(
             )
         }
         if (showEngineToggle) {
-            IconButton(
-                onClick = onToggleEngine,
-                modifier = Modifier.size(48.dp)
+            IconToggleButton(
+                checked = isLiveEngineEnabled,
+                onCheckedChange = { onToggleEngine() },
+                modifier = Modifier.size(48.dp).semantics {
+                    stateDescription = if (isLiveEngineEnabled) "Включён" else "Выключен"
+                },
+                colors = IconButtonDefaults.iconToggleButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
             ) {
                 Icon(
                     imageVector = Icons.Default.Psychology,
                     contentDescription = "Анализ Stockfish",
-                    modifier = Modifier.size(20.dp),
-                    tint = if (isLiveEngineEnabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -1247,21 +1251,9 @@ internal fun RetryMistakePanel(
     onSaveToRepetition: (() -> Unit)? = null,
     onVerifyOnAnotherPosition: (() -> Unit)? = null
 ) {
-    val containerColor = if (state.isSolved) {
-        LocalChessPalette.current.positive.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    }
-    val borderColor = if (state.isSolved) {
-        LocalChessPalette.current.positive.copy(alpha = 0.45f)
-    } else {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(10.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1298,6 +1290,41 @@ internal fun RetryMistakePanel(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            var more by remember(state.targetMoveIndex, state.isSolved) { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    state.isSolved -> Button(onClick = onContinueGame, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text("Дальше")
+                    }
+                    state.hintLevel < 2 -> FilledTonalButton(onClick = onHint, enabled = !state.isCheckingEngine,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text(if (state.hintLevel == 0) "Подсказка" else "Показать ход")
+                    }
+                    else -> TextButton(onClick = onCancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text("К партии")
+                    }
+                }
+                val canReturn = !state.isSolved && state.hintLevel < 2
+                if (canReturn || onPracticeInTrainer != null || (state.isSolved && onShowLine != null)) {
+                    Box {
+                        IconButton(
+                            onClick = { more = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Действия разбора")
+                        }
+                        DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                            if (canReturn) DropdownMenuItem(text = { Text("К партии") },
+                                onClick = { more = false; onCancel() })
+                            if (state.isSolved && onShowLine != null) DropdownMenuItem(text = { Text("Посмотреть вариант") },
+                                onClick = { more = false; onShowLine() })
+                            if (onPracticeInTrainer != null) DropdownMenuItem(text = { Text("В тренажёр") },
+                                onClick = { more = false; onPracticeInTrainer() })
+                        }
+                    }
+                }
+            }
 
             if (state.isSolved) {
                 val assistedNote = state.hintLevel > 0 || state.answerRevealedBeforeRetry
@@ -1354,41 +1381,6 @@ internal fun RetryMistakePanel(
                     }
                 }
             }
-
-            var more by remember(state.targetMoveIndex, state.isSolved) { mutableStateOf(false) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when {
-                    state.isSolved -> Button(onClick = onContinueGame, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text("Дальше")
-                    }
-                    state.hintLevel < 2 -> FilledTonalButton(onClick = onHint, enabled = !state.isCheckingEngine,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(if (state.hintLevel == 0) "Подсказка" else "Показать ход")
-                    }
-                    else -> TextButton(onClick = onCancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text("К партии")
-                    }
-                }
-                val canReturn = !state.isSolved && state.hintLevel < 2
-                if (canReturn || onPracticeInTrainer != null || (state.isSolved && onShowLine != null)) {
-                    Box {
-                        IconButton(
-                            onClick = { more = true },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Действия разбора")
-                        }
-                        DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                            if (canReturn) DropdownMenuItem(text = { Text("К партии") },
-                                onClick = { more = false; onCancel() })
-                            if (state.isSolved && onShowLine != null) DropdownMenuItem(text = { Text("Посмотреть вариант") },
-                                onClick = { more = false; onShowLine() })
-                            if (onPracticeInTrainer != null) DropdownMenuItem(text = { Text("В тренажёр") },
-                                onClick = { more = false; onPracticeInTrainer() })
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1403,11 +1395,9 @@ private fun VariationSandboxPanel(
 ) {
     val lineText = remember(steps) { GameReviewHelper.formatVariationLine(steps) }
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        ),
-        shape = RoundedCornerShape(10.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1418,7 +1408,7 @@ private fun VariationSandboxPanel(
                 text = "Своя ветка: $lineText",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1473,9 +1463,8 @@ private fun EngineLineCard(
     onClose: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1595,10 +1584,10 @@ internal fun AnalyzedMoveInfoCard(
     }
     val inTimeTrouble = GameReviewHelper.isTimeTrouble(clockSeconds)
 
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = LocalChessPalette.current.accent(quality).copy(alpha = 0.12f)),
-        shape = RoundedCornerShape(10.dp)
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1696,7 +1685,12 @@ internal fun ReviewNavigationBar(
     var menuOpen by remember { mutableStateOf(false) }
     val canGoBack = currentMoveIndex > -1 || isInOverlay
     val canGoForward = currentMoveIndex < totalMoves - 1 || isInOverlay
-    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
+    val counterDescription = if (isInOverlay) {
+        "Позиция партии, открыт вариант; счётчик в полуходах"
+    } else {
+        "Позиция партии, счётчик в полуходах"
+    }
+    Surface(color = MaterialTheme.colorScheme.surface) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1728,7 +1722,9 @@ internal fun ReviewNavigationBar(
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                                modifier = Modifier.padding(horizontal = 4.dp).semantics {
+                                    stateDescription = counterDescription
+                                }
                             )
                             IconButton(
                                 onClick = onGoToNext,
@@ -1788,7 +1784,9 @@ internal fun ReviewNavigationBar(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 2.dp)
+                        modifier = Modifier.padding(horizontal = 2.dp).semantics {
+                            stateDescription = counterDescription
+                        }
                     )
                     IconButton(
                         onClick = onGoToNext,

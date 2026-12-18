@@ -422,7 +422,7 @@ fun ChessMentorApp(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChessMentorTopBar(
+internal fun ChessMentorTopBar(
     currentScreen: String,
     currentUser: User?,
     onNavigateBack: () -> Unit,
@@ -431,50 +431,22 @@ private fun ChessMentorTopBar(
     val showBackButton = currentUser != null && currentScreen !in setOf("home", "games", "stats")
     TopAppBar(
         title = {
-            val fontScale = LocalDensity.current.fontScale
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val showDecorativeIcon = fontScale < 1.3f && maxWidth >= 230.dp
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showDecorativeIcon) {
-                        val res = when (currentScreen) {
-                            "games" -> R.drawable.ic_mentor_games
-                            "upload" -> R.drawable.ic_mentor_upload
-                            "game_view" -> R.drawable.ic_mentor_search
-                            "summary" -> R.drawable.ic_mentor_emoji_events
-                            "training" -> R.drawable.ic_mentor_training
-                            "stats" -> R.drawable.ic_mentor_statistics
-                            "settings" -> R.drawable.ic_mentor_settings
-                            "engine_settings" -> R.drawable.ic_mentor_settings
-                            else -> R.drawable.ic_mentor_home
-                        }
-                        Icon(
-                            painter = painterResource(res),
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-
-                        Spacer(modifier = Modifier.width(12.dp))
-                    }
-
-                    Text(
-                        text = when (currentScreen) {
-                            "games" -> "Мои партии"
-                            "upload" -> "Загрузить партию"
-                            "game_view" -> "Разбор партии"
-                            "summary" -> "Сводка анализа"
-                            "training" -> "Тренировка"
-                            "stats" -> "Статистика"
-                            "settings" -> "Настройки"
-                            "engine_settings" -> "Настройки движка"
-                            else -> "Шахматный Ментор"
-                        },
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Text(
+                text = when (currentScreen) {
+                    "games" -> "Мои партии"
+                    "upload" -> "Загрузить партию"
+                    "game_view" -> "Разбор партии"
+                    "summary" -> "Сводка анализа"
+                    "training" -> "Тренировка"
+                    "stats" -> "Статистика"
+                    "settings" -> "Настройки"
+                    "engine_settings" -> "Настройки движка"
+                    else -> "Шахматный Ментор"
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         },
         navigationIcon = {
             if (showBackButton) {
@@ -535,7 +507,10 @@ internal fun ChessMentorBottomBar(currentScreen: String, dueReviewCount: Int = 0
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val total = widths.sumOf { it.value.toDouble() }.toFloat()
         val compact = total > maxWidth.value
-        NavigationBar {
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp
+        ) {
             MainTab.entries.forEachIndexed { i, tab ->
                 val selected = section == tab.screen
                 val showLabel = !compact || selected
@@ -571,6 +546,13 @@ internal fun ChessMentorBottomBar(currentScreen: String, dueReviewCount: Int = 0
                         { Text(tab.label, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     } else null,
                     selected = selected,
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
                     onClick = { onNavigate(tab.screen) }
                 )
             }

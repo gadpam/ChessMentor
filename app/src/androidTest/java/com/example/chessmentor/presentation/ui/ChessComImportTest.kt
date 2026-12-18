@@ -92,11 +92,17 @@ class ChessComImportTest {
                 onClose = {}
             )
         }
-        ui.onNodeWithText("Opponent25").assertExists()
+        ui.onNodeWithText("Загружено за месяц: 25", substring = true).assertExists()
+        ui.onNodeWithText("Opponent25").performScrollTo().performClick()
+        ui.onNodeWithText("Импортировать выбранные (1)").assertIsEnabled()
         ui.onNodeWithText("Opponent15").assertDoesNotExist()
         ui.onNodeWithText("Показать ещё 10 (осталось 15)").performScrollTo().performClick()
         ui.onNodeWithText("Opponent15").assertExists()
         ui.onNodeWithText("Рапид (12)").performScrollTo().performClick()
+        ui.onNodeWithText("после фильтра: 12", substring = true).assertExists()
+        ui.onNodeWithText("Выбрано за пределами фильтра: 1").assertExists()
+        // Скрытая фильтром выбранная партия не теряется и учитывается в кнопке импорта.
+        ui.onNodeWithText("Импортировать выбранные (1)").assertIsEnabled()
         ui.onNodeWithText("Opponent24").assertExists()
         ui.onNodeWithText("Opponent25").assertDoesNotExist()
     }

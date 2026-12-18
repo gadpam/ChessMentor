@@ -66,7 +66,7 @@ fun MoveQualityBadge(
         if (symbol == null) {
             Icon(
                 imageVector = MoveQuality.BOOK.getIcon(),
-                contentDescription = MoveQuality.BOOK.getDisplayName(),
+                contentDescription = null,
                 tint = palette.onAccent,
                 modifier = Modifier.size(size * 0.6f)
             )

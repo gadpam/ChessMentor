@@ -5,6 +5,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -47,6 +49,7 @@ class HorizontalMoveListAccessibilityTest {
             .assert(isButton)
             .assertIsNotSelected()
             .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp)
             .performClick()
 
         ui.onNodeWithContentDescription("1. e4, блестящий ход")
@@ -64,4 +67,21 @@ class HorizontalMoveListAccessibilityTest {
 
         ui.runOnIdle { assertEquals(listOf(-1, 1), clicks) }
     }
+    @Test fun blackFirstMissedWinHasConsistentSymbolAndSelection() {
+        var selected = -1
+        val analyzed = listOf(
+            AnalyzedMove(gameId = 1, moveIndex = 0, moveNumber = 12, color = ChessColor.BLACK,
+                quality = MoveQuality.MISSED_WIN, san = "Nf6", bestMove = "g8f6", evalBefore = 20, evalAfter = 35, evalLoss = 0)
+        )
+        ui.setContent {
+            HorizontalMoveList(moves = listOf("Nf6"), currentMoveIndex = -1,
+                mistakes = emptyList(), analyzedMoves = analyzed, startMoveNumber = 12,
+                firstMoveIsWhite = false, onMoveClick = { selected = it })
+        }
+        ui.onNodeWithText("Nf6?!").assertExists()
+        ui.onNodeWithContentDescription("12... Nf6, упущенный шанс")
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { assertEquals(0, selected) }
+    }
+
 }

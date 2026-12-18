@@ -99,6 +99,9 @@ fun EvaluationBar(
         ) {
             Text(
                 text = evalText,
+                modifier = Modifier
+                    .background(if (textColor == Color.White) blackColor else whiteColor, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,

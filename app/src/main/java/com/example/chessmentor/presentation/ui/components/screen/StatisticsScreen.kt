@@ -478,8 +478,8 @@ private fun SectionSegmentedBar(
     onSelect: (StatisticsSection) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
         BoxWithConstraints(
@@ -552,13 +552,12 @@ private fun SectionSegmentItem(
                     stateDescription = "Выбран раздел"
                 }
             },
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         color = if (isSelected) {
-            MaterialTheme.colorScheme.primary
+            MaterialTheme.colorScheme.primaryContainer
         } else {
             Color.Transparent
-        },
-        shadowElevation = if (isSelected) 2.dp else 0.dp
+        }
     ) {
         Row(
             modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
@@ -570,7 +569,7 @@ private fun SectionSegmentItem(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimary
+                    MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
@@ -581,7 +580,7 @@ private fun SectionSegmentItem(
                 Surface(
                     shape = CircleShape,
                     color = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
                     } else {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     }
@@ -593,7 +592,7 @@ private fun SectionSegmentItem(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimary
+                            MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
                             MaterialTheme.colorScheme.primary
                         }
@@ -880,7 +879,7 @@ private fun CoachingPlanCard(
 // ==================== ИНТЕРАКТИВНЫЙ ГРАФИК ДИНАМИКИ ТОЧНОСТИ ====================
 
 @Composable
-private fun AccuracyTrendCard(
+internal fun AccuracyTrendCard(
     points: List<AccuracyTrendPoint>,
     direction: TrendDirection,
     delta: Double?,
@@ -930,10 +929,10 @@ private fun AccuracyTrendCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (points.size < 5) {
-                                "Выборка: ${points.size} разобранных (для тренда нужно от 5)"
+                            text = if (direction == TrendDirection.NOT_ENOUGH_DATA) {
+                                "Выборка: ${points.size} разобранных · для тренда нужно от 4"
                             } else {
-                                "Последние ${points.size} разобранных · скользящая средняя (5)"
+                                "Последние ${points.size} разобранных · скользящая средняя (до 5)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1137,6 +1136,13 @@ private fun AccuracyTrendCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (selected.dateLabel.isNotBlank()) {
+                            Text(
+                                text = selected.dateLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
                             text = buildString {
                                 append("Точность ${formatPct(selected.accuracy)}%")
@@ -2580,7 +2586,7 @@ private fun TacticalOverviewCard(
 }
 
 @Composable
-private fun RatingTrendCard(
+internal fun RatingTrendCard(
     points: List<RatingTrendPoint>,
     isProvisional: Boolean
 ) {
@@ -2612,7 +2618,7 @@ private fun RatingTrendCard(
                     )
                     Text(
                         text = buildString {
-                            append("Последние ${points.size} задач · мин $minElo / макс $maxElo")
+                            append("Приблизительная история · последние ${points.size} задач · мин $minElo / макс $maxElo")
                             if (isProvisional) append(" · калибровка")
                         },
                         style = MaterialTheme.typography.labelSmall,

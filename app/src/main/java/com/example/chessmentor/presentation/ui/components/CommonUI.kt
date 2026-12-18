@@ -8,6 +8,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
@@ -59,7 +60,7 @@ fun EmptyState(
         ) {
             Icon(
                 imageVector = icon ?: Icons.Default.Info,
-                contentDescription = title,
+                contentDescription = null,
                 tint = palette.positive,
                 modifier = Modifier.size(32.dp)
             )
@@ -140,7 +141,7 @@ fun MessageCard(
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = title,
+                        contentDescription = null,
                         tint = color,
                         modifier = Modifier.size(20.dp)
                     )
@@ -242,7 +243,7 @@ fun ListSkeleton(
     }
 }
 
-/** Кнопка с градиентом бренда — для главных CTA на экране. */
+/** Основное действие пустого состояния. */
 @Composable
 fun BrandButton(
     onClick: () -> Unit,
@@ -250,54 +251,17 @@ fun BrandButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val gradientBrush = Brush.horizontalGradient(
-        colors = if (enabled) {
-            listOf(
-                MaterialTheme.colorScheme.primary,
-                MaterialTheme.colorScheme.tertiary
-            )
-        } else {
-            listOf(
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f)
-            )
-        }
-    )
-
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(0.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
-            disabledContainerColor = Color.Transparent,
-            contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        ),
-        shape = RoundedCornerShape(12.dp)
+        shape = MaterialTheme.shapes.small
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(gradientBrush, RoundedCornerShape(12.dp))
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                color = if (enabled) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-            )
-        }
+        Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
-/** Выразительное пустое состояние с декоративным градиентным фоном и большой иконкой. */
+/** Компактное пустое состояние с понятным следующим действием. */
 @Composable
 fun BrandEmptyState(
     icon: ImageVector? = null,
@@ -308,103 +272,35 @@ fun BrandEmptyState(
     actionLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val bgGradient = Brush.verticalGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f),
-            MaterialTheme.colorScheme.background.copy(alpha = 0.02f)
-        )
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(modifier)
-            .clip(RoundedCornerShape(16.dp))
-            .background(bgGradient)
-            .padding(vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.tertiary
-                        ),
-                        start = Offset.Zero,
-                        end = Offset.Infinite
-                    ),
-                    CircleShape
-                )
-                .padding(4.dp),
-            contentAlignment = Alignment.Center
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().then(modifier)) {
+        // Элемент может находиться как в LazyColumn, так и занимать весь экран.
+        // Прокручивать его самостоятельно можно только при ограниченной высоте.
+        val scrollModifier = if (constraints.hasBoundedHeight) {
+            Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+        } else Modifier
+        Column(
+            modifier = Modifier.fillMaxWidth().then(scrollModifier).padding(vertical = 24.dp, horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(88.dp)
-                    .background(MaterialTheme.colorScheme.background, CircleShape)
-                    .padding(4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    painter != null -> Image(
-                        painter = painter,
-                        contentDescription = title,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    icon != null -> Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(40.dp)
-                    )
-                    else -> Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = title,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
+            when {
+                painter != null -> Image(painter, contentDescription = null, modifier = Modifier.size(48.dp))
+                icon != null -> Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+                else -> Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
             }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 24.dp)
-        )
-
-        subtitle?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp),
-                lineHeight = 22.sp
-            )
-        }
-
-        if (onAction != null && actionLabel != null) {
-            Spacer(modifier = Modifier.height(24.dp))
-            BrandButton(
-                onClick = onAction,
-                label = actionLabel,
-                modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = 320.dp)
-                    .fillMaxWidth()
-            )
+            Spacer(Modifier.height(12.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+            subtitle?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+            if (onAction != null && actionLabel != null) {
+                Spacer(Modifier.height(16.dp))
+                BrandButton(onClick = onAction, label = actionLabel,
+                    modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth())
+            }
         }
     }
 }

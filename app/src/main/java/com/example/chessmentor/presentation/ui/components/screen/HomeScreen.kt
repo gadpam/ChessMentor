@@ -1,7 +1,6 @@
 // presentation/ui/screen/HomeScreen.kt
 package com.example.chessmentor.presentation.ui.components.screen
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -39,7 +38,6 @@ import androidx.compose.ui.res.painterResource
 import com.example.chessmentor.R
 import com.example.chessmentor.di.AppContainer
 import com.example.chessmentor.domain.engine.EngineStatus
-import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalette
 import com.example.chessmentor.domain.entity.Game
 import com.example.chessmentor.domain.entity.User
 import com.example.chessmentor.domain.pgn.PgnParser
@@ -634,7 +632,7 @@ fun DashboardScreen(
                 BrandEmptyState(
                     painter = painterResource(R.drawable.ic_empty_games),
                     title = "Партий ещё нет",
-                    subtitle = "Загрузите партию или начните новую игру, чтобы начать отслеживать свой прогресс.",
+                    subtitle = "Загрузите партию, чтобы сохранить её и начать разбор.",
                     onAction = onNavigateToUpload,
                     actionLabel = "Загрузить партию"
                 )
@@ -758,7 +756,8 @@ fun DailyPuzzleWidget(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(6.dp)
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
                 val fontScale = LocalDensity.current.fontScale
@@ -774,7 +773,7 @@ fun DailyPuzzleWidget(
                                 board = board, theme = boardTheme, flipped = !puzzle.isWhiteToMove,
                                 animateMove = false, showCoordinates = false, onSquareClick = null,
                                 modifier = Modifier
-                                    .size(160.dp)
+                                    .size(minOf(160.dp, maxWidth))
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(role = Role.Button, onClickLabel = dailyAction, onClick = onClick)
                                     .semantics { contentDescription = "Позиция задачи дня. $sidePrompt" }
@@ -783,9 +782,7 @@ fun DailyPuzzleWidget(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("ЕЖЕДНЕВНАЯ ПРАКТИКА", style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary)
-                                Text("Задача дня", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text("Задача дня", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                                 Text(if (isSolved) puzzle.title else sidePrompt, style = MaterialTheme.typography.bodyMedium)
                                 Text(if (isSolved) "Решено · $difficultyLabel" else difficultyLabel,
                                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -808,9 +805,7 @@ fun DailyPuzzleWidget(
                                     .semantics { contentDescription = "Позиция задачи дня. $sidePrompt" }
                             )
                             Column(Modifier.weight(1.4f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("ЕЖЕДНЕВНАЯ ПРАКТИКА", style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary)
-                                Text("Задача дня", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text("Задача дня", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                                 Text(if (isSolved) puzzle.title else sidePrompt, style = MaterialTheme.typography.bodyMedium)
                                 Text(if (isSolved) "Решено · $difficultyLabel" else difficultyLabel,
                                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -830,16 +825,23 @@ fun DailyPuzzleWidget(
             }
         }
         if (onStartSmartSession != null) {
-            OutlinedCard(onClick = onStartSmartSession, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Default.FitnessCenter, null, tint = MaterialTheme.colorScheme.primary)
+            Surface(
+                onClick = onStartSmartSession,
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Начать тренировку", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Начать тренировку", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("10 задач · от разминки до расчёта", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -871,36 +873,26 @@ internal fun TipCard(
     ),
     onAction: (() -> Unit)? = null
 ) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = LocalChessPalette.current.accentBackground
-        ),
-        border = BorderStroke(1.dp, LocalChessPalette.current.caution.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(12.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Psychology,
-                    contentDescription = "Совет тренера",
-                    tint = LocalChessPalette.current.caution,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = "Совет тренера: ${tip.text}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            Text(
+                text = "Совет тренера",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = tip.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 22.sp
+            )
             if (tip.actionLabel != null && onAction != null) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(

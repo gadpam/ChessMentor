@@ -19,13 +19,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.example.chessmentor.domain.session.AppThemeMode
 
-/** Брендовые формы с вариациями скругления для визуального разнообразия. */
+/** Сдержанные формы для общих компонентов приложения. */
 internal val MentorShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(12.dp),
+    extraLarge = RoundedCornerShape(16.dp)
 )
 
 private val DarkColorScheme = darkColorScheme(

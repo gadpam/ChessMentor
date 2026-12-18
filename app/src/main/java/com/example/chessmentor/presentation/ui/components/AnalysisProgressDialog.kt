@@ -65,8 +65,18 @@ private fun StartingContent() {
 
 @Composable
 private fun InProgressContent(current: Int, total: Int, moveNotation: String) {
-    val fraction = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f
-    Text("Ход ${(current + 1) / 2} из ${(total + 1) / 2}", style = MaterialTheme.typography.bodyLarge)
+    if (total <= 0) {
+        Text("Подготавливаем анализ…", style = MaterialTheme.typography.bodyLarge)
+        if (moveNotation.isNotEmpty()) {
+            Text(moveNotation, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
+        }
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        return
+    }
+    val completed = current.coerceIn(0, total)
+    val fraction = (completed.toFloat() / total).coerceIn(0f, 1f)
+    val currentFullMove = ((completed + 1) / 2).coerceAtLeast(1)
+    Text("Ход $currentFullMove из ${(total + 1) / 2}", style = MaterialTheme.typography.bodyLarge)
     if (moveNotation.isNotEmpty()) {
         Text(moveNotation, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
     }

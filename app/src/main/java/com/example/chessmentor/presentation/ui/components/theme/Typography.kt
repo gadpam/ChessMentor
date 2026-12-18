@@ -8,14 +8,14 @@ import androidx.compose.ui.unit.sp
 // System families include Cyrillic and respect the device's font scale without downloads.
 private val base = Typography()
 internal val MentorTypography = base.copy(
-    // Заголовки — с засечками для солидности (как у Chess.com)
-    headlineLarge = base.headlineLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+    // Системный шрифт без засечек: компактная иерархия, поддержка кириллицы и масштабирования.
+    headlineLarge = base.headlineLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold,
         fontSize = 32.sp, lineHeight = 40.sp),
-    headlineMedium = base.headlineMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+    headlineMedium = base.headlineMedium.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold,
         fontSize = 28.sp, lineHeight = 36.sp),
-    headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+    headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
         fontSize = 24.sp, lineHeight = 30.sp),
-    titleLarge = base.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+    titleLarge = base.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
         fontSize = 20.sp, lineHeight = 28.sp),
     titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp, lineHeight = 24.sp),

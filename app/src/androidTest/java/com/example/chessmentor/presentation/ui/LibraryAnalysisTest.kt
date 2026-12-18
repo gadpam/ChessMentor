@@ -10,6 +10,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import com.example.chessmentor.domain.entity.AnalysisStatus
+import com.example.chessmentor.domain.engine.EngineErrorReason
+import com.example.chessmentor.domain.engine.EngineStatus
+import com.example.chessmentor.presentation.ui.components.EngineStatusBanner
 import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.domain.entity.Game
 import com.example.chessmentor.domain.usecase.AnalyzeGameUseCase.AnalysisProgress
@@ -27,6 +30,33 @@ class LibraryAnalysisTest {
     private val pending = Game(id = 14, userId = 1, playedAt = 1, playerColor = ChessColor.WHITE, pgnData = "1. e4 *")
     private val failed = pending.copy(id = 15, analysisStatus = AnalysisStatus.FAILED)
     private fun success(game: Game) = AnalysisProgress.Completed(Result.Success(game, emptyList(), emptyList(), emptyList()))
+
+    @Test fun unknownAnalysisLengthDoesNotPretendProgressIsZeroPercent() {
+        var progress by mutableStateOf<AnalysisProgress>(AnalysisProgress.InProgress(0, 0))
+        var cancels = 0
+        ui.setContent { AnalysisProgressDialog(progress, onDismiss = {}, onCancel = { cancels++ }) }
+        ui.onNodeWithText("Подготавливаем анализ…").assertIsDisplayed()
+        ui.onNodeWithText("0%").assertDoesNotExist()
+        ui.runOnIdle { progress = AnalysisProgress.InProgress(1, 2, "e4") }
+        ui.onNodeWithText("Ход 1 из 1").assertIsDisplayed()
+        ui.onNodeWithText("50%").assertIsDisplayed()
+        ui.onNodeWithText("Отменить анализ").performClick()
+        ui.runOnIdle { assertEquals(1, cancels) }
+    }
+
+    @Test fun pausedDownloadAndFailureKeepTheirOwnActions() {
+        var status by mutableStateOf<EngineStatus>(EngineStatus.Error(EngineErrorReason.CANCELLED))
+        var retries = 0
+        var settings = 0
+        ui.setContent {
+            EngineStatusBanner(status, onRetry = { retries++ }, onCancel = {}, onOpenSettings = { settings++ })
+        }
+        ui.onNodeWithText("Продолжить").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Настройки").assertIsDisplayed().performClick()
+        ui.runOnIdle { status = EngineStatus.Error(EngineErrorReason.NETWORK_UNAVAILABLE) }
+        ui.onNodeWithText("Повторить").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(2, retries); assertEquals(1, settings) }
+    }
 
     @Test fun longErrorKeepsCloseAvailableWithLargeType() {
         var closed = false

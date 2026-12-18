@@ -12,6 +12,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.chessmentor.presentation.ui.components.screen.TrainingRatingMetric
+import com.example.chessmentor.presentation.ui.components.screen.AccuracyTrendCard
+import com.example.chessmentor.presentation.ui.components.screen.RatingTrendCard
+import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.AccuracyTrendPoint
+import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.TrendDirection
+import com.example.chessmentor.domain.entity.ChessColor
+import com.example.chessmentor.domain.pgn.PgnParser
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.RatingTrendPoint
 import com.example.chessmentor.domain.statistics.PlayerAnalyticsCalculator.StatsPeriod
 import com.example.chessmentor.domain.usecase.GetUserStatisticsUseCase.TrainingStatistics
@@ -28,6 +34,33 @@ class StatisticsPeriodTest {
         totalGames = 18, analyzedGames = 10, averageAccuracy = 75.0, totalMistakes = 0,
         blunders = 0, mistakes = 0, inaccuracies = 0, averageEvaluationLoss = 0.0, problemThemes = emptyList(),
         ratingChange = 0, accuracyTrend = "", training = TrainingStatistics(), recommendations = emptyList())
+
+    @Test fun trendCopyDistinguishesMinimumSampleFromRollingWindow() {
+        val points = (1..4).map { index ->
+            AccuracyTrendPoint(index.toLong(), 0L, "18.12.2026", 75.0, 75.0,
+                PgnParser.PlayerOutcome.DRAW, ChessColor.WHITE, null, "Соперник", 0)
+        }
+        var trend by mutableStateOf(TrendDirection.NOT_ENOUGH_DATA)
+        var shownPoints by mutableStateOf(points.take(3))
+        ui.setContent {
+            Box(Modifier.width(320.dp)) {
+                AccuracyTrendCard(shownPoints, trend, if (shownPoints.size == 4) 0.0 else null, null)
+            }
+        }
+        ui.onNodeWithText("для тренда нужно от 4", substring = true).assertIsDisplayed()
+        ui.runOnIdle { shownPoints = points; trend = TrendDirection.STABLE }
+        ui.onNodeWithText("скользящая средняя (до 5)", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("для тренда нужно от 4", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun reconstructedRatingHistoryIsClearlyLabeled() {
+        ui.setContent {
+            Box(Modifier.width(320.dp)) {
+                RatingTrendCard(listOf(RatingTrendPoint(1, 0L, 1200, 5, true)), isProvisional = false)
+            }
+        }
+        ui.onNodeWithText("Приблизительная история", substring = true).assertIsDisplayed()
+    }
 
     @Test fun overviewShowsAccuracySampleButNoTrainingRatingAtLargeType() {
         var stats by mutableStateOf(all.copy(currentRating = 1300, ratingChange = 100,

@@ -151,7 +151,7 @@ private fun StartPositionChip(
 
     Box(
         modifier = Modifier
-            .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .semantics {
@@ -192,8 +192,8 @@ private fun MoveQualityChip(
         MoveQuality.BRILLIANT -> "!!"
         MoveQuality.GREAT_MOVE -> "!"
         MoveQuality.BLUNDER -> "??"
-        MoveQuality.MISTAKE, MoveQuality.MISSED_WIN -> "?"
-        MoveQuality.INACCURACY -> "?!"
+        MoveQuality.MISTAKE -> "?"
+        MoveQuality.INACCURACY, MoveQuality.MISSED_WIN -> "?!"
         else -> ""
     }
     val qualityDescription = when (quality) {
@@ -234,7 +234,7 @@ private fun MoveQualityChip(
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = Modifier
-            .defaultMinSize(minWidth = 40.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .semantics {

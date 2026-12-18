@@ -602,12 +602,16 @@ private fun NoMatchingGamesCard(
     onShowAll: () -> Unit,
     period: StatsPeriod = StatsPeriod.ALL
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.Start
         ) {
             Text(
                 text = "Совпадений нет",
@@ -625,7 +629,7 @@ private fun NoMatchingGamesCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(onClick = onShowAll) {
+            TextButton(onClick = onShowAll, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Показать все партии")
             }
         }
@@ -670,7 +674,7 @@ fun GameCard(
                         text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

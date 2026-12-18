@@ -1,8 +1,6 @@
 package com.example.chessmentor.presentation.ui.components.screen
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
@@ -224,24 +222,32 @@ internal fun ChessComImportDialog(
                                 filtered.take(visibleLimit)
                             }
                             Text(
-                                text = if (filtered.size > displayed.size) {
-                                    "Показано ${displayed.size} из ${filtered.size} партий за месяц. Выберите нужные."
-                                } else {
-                                    "Партий за месяц: ${filtered.size}. Выберите нужные."
+                                text = buildString {
+                                    append("Загружено за месяц: ${games.size}")
+                                    if (timeFilter != null) append(" · после фильтра: ${filtered.size}")
+                                    if (displayed.size < filtered.size) append(" · показано: ${displayed.size}")
+                                    append(". Могут быть загружены не все партии месяца.")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
+                            val hiddenSelected = selected.count { fingerprint ->
+                                filtered.none { it.fingerprint == fingerprint }
+                            }
+                            if (hiddenSelected > 0) {
+                                Text(
+                                    text = "Выбрано за пределами фильтра: $hiddenSelected",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
                             for (game in displayed) {
                                 val checked = game.fingerprint in selected
-                                val fill = if (checked) colors.primaryContainer else colors.surfaceVariant
-                                val ink = if (checked) colors.onPrimaryContainer else colors.onSurfaceVariant
+                                val ink = colors.onSurface
                                 val tcBadge = ChessComArchive.localizeTimeClass(game.timeClass)?.let { " · $it" }.orEmpty()
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .background(fill)
                                         .toggleable(
                                             value = checked,
                                             enabled = !game.inLibrary,
@@ -251,7 +257,7 @@ internal fun ChessComImportDialog(
                                             }
                                         )
                                         .heightIn(min = 48.dp)
-                                        .padding(12.dp),
+                                        .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(checked, onCheckedChange = null, enabled = !game.inLibrary)
@@ -268,6 +274,7 @@ internal fun ChessComImportDialog(
                                         }
                                     }
                                 }
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
                                 game.libraryId?.let { id ->
                                     TextButton(
                                         onClick = { onOpenSaved(id) },

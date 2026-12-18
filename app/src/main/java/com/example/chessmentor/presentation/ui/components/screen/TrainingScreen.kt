@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LastPage
@@ -860,6 +859,7 @@ internal fun SmartSessionProgressBar(uiState: TrainingUiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SessionSummaryCard(
     summary: SessionSummary,
@@ -876,8 +876,7 @@ internal fun SessionSummaryCard(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(6.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -886,12 +885,6 @@ internal fun SessionSummaryCard(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    imageVector = Icons.Default.EmojiEvents,
-                    contentDescription = summary.headline,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp)
-                )
                 Text(
                     text = summary.headline,
                     style = MaterialTheme.typography.titleLarge,
@@ -917,16 +910,17 @@ internal fun SessionSummaryCard(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SummaryStatPill(
                         label = "С 1-й попытки",
                         value = if (attemptedCount > 0) {
                             "${summary.cleanFirstTryCount}/$attemptedCount (${summary.firstTryAccuracyPercent}%)"
                         } else {
-                            "0/0"
+                            "—"
                         }
                     )
                     if (summary.skippedCount > 0) {
@@ -1034,74 +1028,48 @@ private fun SummaryStatPill(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExerciseMetaStrip(uiState: TrainingUiState) {
-    Row(
+internal fun ExerciseMetaStrip(uiState: TrainingUiState) {
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (uiState.mode == TrainingMode.Daily && uiState.sourceLabel == uiState.mode.displayName) Spacer(Modifier.weight(1f))
-        else Text(
-            text = uiState.sourceLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        if (uiState.sourceLabel.isNotBlank() &&
+            !(uiState.mode == TrainingMode.Daily && uiState.sourceLabel == uiState.mode.displayName)
         ) {
-            // Не спойлерим общее число ходов до решения: плашка появляется только при продолжении
-            if (uiState.isFreeAnalysisMode) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Text(
-                        text = uiState.analysisEvalText ?: "Анализ",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            } else if (uiState.currentStepNumber > 1 && !uiState.isSolved && !uiState.isSolutionRevealed) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Text(
-                        text = "Продолжение",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(6.dp)
-            ) {
-                Text(
-                    text = "${uiState.difficultyLabel} • ${uiState.exerciseElo}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
-            }
+            Text(
+                text = uiState.sourceLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
+        if (uiState.isFreeAnalysisMode) {
+            Text(
+                text = uiState.analysisEvalText ?: "Анализ",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        } else if (uiState.currentStepNumber > 1 && !uiState.isSolved && !uiState.isSolutionRevealed) {
+            // Число оставшихся ходов не раскрываем до завершения задачи.
+            Text(
+                text = "Продолжение",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Text(
+            text = "${uiState.difficultyLabel} • ${uiState.exerciseElo}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
-
 
 @Composable
 internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
@@ -1132,17 +1100,13 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
     if (details.isEmpty()) return
 
     val headline = details.first().substringBefore('\n')
-    val containerColor = when {
-        isErrorNow -> MaterialTheme.colorScheme.errorContainer
-        isFinished -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
+    val containerColor = MaterialTheme.colorScheme.surface
     var showDetails by remember { mutableStateOf(false) }
     val hasMoreDetails = details.size > 1 || (uiState.feedbackMessage?.contains('\n') == true)
     Surface(
         onClick = { showDetails = true },
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         color = containerColor
     ) {
         Row(
@@ -1163,7 +1127,12 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            Icon(Icons.Default.Info, contentDescription = "Открыть пояснение")
+            Icon(
+                Icons.Default.Info,
+                contentDescription = "Открыть пояснение",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
     if (showDetails) {
@@ -1336,11 +1305,7 @@ internal fun BottomControlPanel(
     val isFinished = uiState.isSolved || uiState.isSolutionRevealed
     val controlsEnabled = !uiState.isAnimatingIntro && !uiState.isAnimatingPunishment && !uiState.isInputLocked
 
-    Surface(
-        shadowElevation = 8.dp,
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-    ) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1547,8 +1512,8 @@ internal fun SolutionResultInlineCard(uiState: TrainingUiState) {
     if (explanation == null && line == null && schedule == null && saveWarning == null) return
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1644,7 +1609,7 @@ internal fun TrainingHelpControls(
                     Spacer(Modifier.width(6.dp))
                     Text("Помощь")
                 }
-                OutlinedButton(
+                TextButton(
                     onClick = onSkip,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -1663,7 +1628,7 @@ internal fun TrainingHelpControls(
                     Spacer(Modifier.width(6.dp))
                     Text("Помощь", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(
+                TextButton(
                     onClick = onSkip,
                     enabled = enabled,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)

@@ -1,5 +1,11 @@
 package com.example.chessmentor.presentation.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -8,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.example.chessmentor.domain.training.SessionSummary
 import com.example.chessmentor.domain.training.TrainingMode
 import com.example.chessmentor.presentation.ui.components.screen.BottomControlPanel
+import com.example.chessmentor.presentation.ui.components.screen.ExerciseMetaStrip
 import com.example.chessmentor.presentation.ui.components.screen.SessionSummaryCard
 import com.example.chessmentor.presentation.ui.components.screen.SmartSessionProgressBar
 import com.example.chessmentor.presentation.ui.components.screen.SolutionResultInlineCard
@@ -21,6 +28,24 @@ import org.junit.Test
 
 class TrainingFeedbackTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun metadataRemainsReadableWithLargeTypeAndLongSource() {
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                Box(Modifier.width(280.dp)) {
+                    ExerciseMetaStrip(TrainingUiState(
+                        sourceLabel = "Позиция из собственной партии",
+                        difficultyLabel = "Сложная",
+                        exerciseElo = 1952,
+                        currentStepNumber = 2
+                    ))
+                }
+            }
+        }
+        ui.onNodeWithText("Позиция из собственной партии").assertIsDisplayed()
+        ui.onNodeWithText("Продолжение").assertIsDisplayed()
+        ui.onNodeWithText("Сложная • 1952").assertIsDisplayed()
+    }
 
     @Test fun retryActionIsVisibleBeforeOpeningExplanation() {
         val reason = "После размена теряется ладья."

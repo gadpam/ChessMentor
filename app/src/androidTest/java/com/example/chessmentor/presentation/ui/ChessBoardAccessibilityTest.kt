@@ -61,6 +61,25 @@ class ChessBoardAccessibilityTest {
         }
     }
 
+    @Test fun visibleHintHighlightIsAnnouncedOnlyWhilePresent() {
+        var highlighted by mutableStateOf(emptySet<Square>())
+        val clicked = mutableListOf<Square>()
+        ui.setContent {
+            ChessBoard(
+                board = Board(), highlightedSquares = highlighted,
+                onSquareClick = { clicked.add(it) },
+                modifier = Modifier.size(320.dp)
+            )
+        }
+        ui.onNodeWithContentDescription("e2: белая пешка").assertHasClickAction()
+        ui.onNodeWithContentDescription("e2: белая пешка, подсвечено").assertDoesNotExist()
+        ui.runOnIdle { highlighted = setOf(Square.E2) }
+        ui.onNodeWithContentDescription("e2: белая пешка, подсвечено").assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(listOf(Square.E2), clicked); highlighted = emptySet() }
+        ui.onNodeWithContentDescription("e2: белая пешка, подсвечено").assertDoesNotExist()
+    }
+
     @Test fun readOnlyBoardDoesNotExposePerSquareSemantics() {
         ui.setContent {
             ChessBoard(

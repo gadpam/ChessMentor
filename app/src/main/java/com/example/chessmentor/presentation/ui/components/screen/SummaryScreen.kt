@@ -389,8 +389,7 @@ internal fun SummaryMiniBoardCard(
                 contentDescription = "$title — открыть интерактивный разбор на доске"
             },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -515,7 +514,7 @@ private fun SummaryActionRow(
         ) {
             Icon(
                 imageVector = Icons.Default.PlayArrow,
-                contentDescription = "Интерактивный разбор на доске",
+                contentDescription = null,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -532,7 +531,7 @@ private fun SummaryActionRow(
             ) {
                 Icon(
                     imageVector = Icons.Default.FitnessCenter,
-                    contentDescription = "Отработать ошибки партии",
+                    contentDescription = null,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -554,9 +553,9 @@ private fun CoachSummaryCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f)
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -568,7 +567,7 @@ private fun CoachSummaryCard(
             ) {
                 Icon(
                     imageVector = Icons.Default.School,
-                    contentDescription = "Тренерский вывод",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
@@ -610,7 +609,7 @@ private fun CoachSummaryCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Разобрать переломный ход",
+                        contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -622,8 +621,9 @@ private fun CoachSummaryCard(
 /**
  * Карточка интерактивного графика оценки (клик, скраббинг и переход на доску).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EvaluationGraphCard(
+internal fun EvaluationGraphCard(
     moveLabels: List<String>,
     evaluations: List<Int>,
     keyMoments: List<KeyMoment>,
@@ -640,59 +640,46 @@ private fun EvaluationGraphCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = "График оценки",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
 
                 if (currentMoveIndex >= 0 && currentMoveEval != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable { onOpenReviewAtMove(currentMoveIndex) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "$currentMoveLabel (${ChessEngine.formatEvaluation(currentMoveEval)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Открыть ход на доске",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                } else if (hasRealData) {
-                    Surface(
-                        color = LocalChessPalette.current.positive.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(4.dp)
+                    TextButton(
+                        onClick = { onOpenReviewAtMove(currentMoveIndex) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "Stockfish",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalChessPalette.current.positive,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            text = "$currentMoveLabel (${ChessEngine.formatEvaluation(currentMoveEval)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Открыть ход на доске",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
+                } else if (hasRealData) {
+                    Text(
+                        text = "Stockfish",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
                 }
             }
 
@@ -975,9 +962,9 @@ internal fun SummaryHeader(
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(
             modifier = Modifier
@@ -998,7 +985,7 @@ internal fun SummaryHeader(
                         text = cardInfo.title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -1019,7 +1006,7 @@ internal fun SummaryHeader(
                     Text(
                         text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
                     )
 
                     if (!openingLabel.isNullOrBlank()) {
@@ -1027,7 +1014,7 @@ internal fun SummaryHeader(
                             text = "Дебют: $openingLabel",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1037,7 +1024,7 @@ internal fun SummaryHeader(
                         Text(
                             text = "Ходов в цейтноте (<20 с): ${cardInfo.playerTimeTroubleMoves}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -1054,7 +1041,7 @@ internal fun SummaryHeader(
                     onClick = { showChangeColorDialog = true },
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     )
                 ) {
                     Text("Исправить мою сторону (сейчас: ${game.playerColor.getDisplayName()})")
@@ -1124,8 +1111,7 @@ internal fun GameMetricsCard(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -1518,8 +1504,7 @@ fun KeyMomentsCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(6.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(

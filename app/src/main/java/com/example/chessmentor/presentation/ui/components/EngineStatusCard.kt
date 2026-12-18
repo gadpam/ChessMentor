@@ -1,7 +1,6 @@
 // presentation/ui/components/EngineStatusCard.kt
 package com.example.chessmentor.presentation.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,24 +48,16 @@ fun EngineStatusBanner(
 
     val isError = status is EngineStatus.Error
     val isCancelled = (status as? EngineStatus.Error)?.reason == EngineErrorReason.CANCELLED
-    val containerColor = when {
-        status is EngineStatus.Ready -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
-        isCancelled -> MaterialTheme.colorScheme.secondaryContainer
-        isError -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-    }
-    val borderColor = when {
-        status is EngineStatus.Ready -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
-        isCancelled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
-        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val containerColor = if (isError && !isCancelled) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surface
     }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(1.dp, borderColor)
+        shape = RoundedCornerShape(6.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -90,7 +81,7 @@ fun EngineStatusBanner(
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,
-                            contentDescription = "Загрузка нейросети Stockfish",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(22.dp)
                         )
@@ -156,7 +147,7 @@ fun EngineStatusBanner(
                     ) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Stockfish готов к анализу",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -187,9 +178,9 @@ fun EngineStatusBanner(
                             } else {
                                 Icons.Default.ErrorOutline
                             },
-                            contentDescription = if (isCancelled) "Загрузка приостановлена" else "Ошибка Stockfish NNUE",
+                            contentDescription = null,
                             tint = if (isCancelled) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
+                                MaterialTheme.colorScheme.onSurface
                             } else {
                                 MaterialTheme.colorScheme.error
                             },
@@ -202,7 +193,7 @@ fun EngineStatusBanner(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isCancelled) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                    MaterialTheme.colorScheme.onSurface
                                 } else {
                                     MaterialTheme.colorScheme.onErrorContainer
                                 }
@@ -212,7 +203,7 @@ fun EngineStatusBanner(
                                 text = status.reason.userHint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isCancelled) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
                                 } else {
                                     MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
                                 }
@@ -235,7 +226,7 @@ fun EngineStatusBanner(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Tune,
-                                        contentDescription = "Настройки движка",
+                                        contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -250,7 +241,7 @@ fun EngineStatusBanner(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
-                                        contentDescription = "Повторить",
+                                        contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))

@@ -3,6 +3,11 @@ package com.example.chessmentor.presentation.ui
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -11,8 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.example.chessmentor.domain.entity.KeyMoment
+import com.example.chessmentor.domain.entity.ChessColor
 import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.presentation.ui.components.screen.GraphMovePicker
+import com.example.chessmentor.presentation.ui.components.screen.EvaluationGraphCard
 import com.example.chessmentor.presentation.ui.components.screen.KeyMomentsCard
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -20,6 +27,27 @@ import org.junit.Test
 
 class GraphMovePickerTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun selectedGraphMoveHasLargeTouchTargetAndOpensExactPly() {
+        val opened = mutableListOf<Int>()
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                Box(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    EvaluationGraphCard(
+                        moveLabels = listOf("1. e4", "1... e5"),
+                        evaluations = listOf(0, 30, -20), keyMoments = emptyList(),
+                        currentMoveIndex = 1, currentMoveLabel = "1... e5", currentMoveEval = -20,
+                        playerColor = ChessColor.WHITE, hasRealData = true,
+                        startMoveNumber = 1, firstMoveIsWhite = true,
+                        onMoveClick = {}, onOpenReviewAtMove = { opened.add(it) }
+                    )
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("Открыть ход на доске")
+            .performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { assertEquals(listOf(1), opened) }
+    }
 
     @Test fun listOpensExactPlyAndNeverTreatsStartingEvalAsAMove() {
         val opened = mutableListOf<Int>()

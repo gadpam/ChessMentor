@@ -513,7 +513,7 @@ private fun ProfileCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ParametersCard(
+internal fun ParametersCard(
     appThemeMode: AppThemeMode,
     isSoundEnabled: Boolean,
     selectedThemeName: String,
@@ -607,31 +607,22 @@ private fun ParametersCard(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BoardThemes.getAll().chunked(2).forEach { rowThemes ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowThemes.forEach { theme ->
-                            val isSelected = selectedThemeName == theme.name
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onThemeSelect(theme.name) },
-                                label = {
-                                    Text(
-                                        text = theme.name,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                leadingIcon = {
-                                    BoardThemeMiniSwatch(theme = theme, isSelected = isSelected)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BoardThemes.getAll().forEach { theme ->
+                    val isSelected = selectedThemeName == theme.name
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onThemeSelect(theme.name) },
+                        label = { Text(text = theme.name) },
+                        leadingIcon = {
+                            BoardThemeMiniSwatch(theme = theme, isSelected = isSelected)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
                 }
             }
         }
@@ -832,47 +823,8 @@ private fun ChangePasswordCard(
                     enabled = !isSaving
                 )
 
-                // Индикатор силы пароля
                 if (newPassword.isNotEmpty()) {
-                    val palette = LocalChessPalette.current
-                    val strength = when {
-                        newPassword.length < 6 -> Triple("Слабый", MaterialTheme.colorScheme.error, 0.33f)
-                        newPassword.length < 12 -> Triple("Средний", palette.caution, 0.66f)
-                        else -> Triple("Надёжный", palette.positive, 1f)
-                    }
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Надёжность пароля: ${strength.first}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = strength.second
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp)
-                                    .background(
-                                        strength.second.copy(alpha = 0.2f),
-                                        RoundedCornerShape(2.dp)
-                                    )
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(strength.third.coerceIn(0.05f, 1f))
-                                        .fillMaxHeight()
-                                        .background(strength.second, RoundedCornerShape(2.dp))
-                                )
-                            }
-                        }
-                    }
+                    PasswordLengthNotice(newPassword.length)
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -939,6 +891,20 @@ private fun ChangePasswordCard(
     }
 }
 
+/** Длина — только требование к вводу, а не оценка устойчивости пароля. */
+@Composable
+internal fun PasswordLengthNotice(length: Int) {
+    Text(
+        text = if (length < 6) {
+            "Символов: $length · минимум 6"
+        } else {
+            "Символов: $length · длина сама по себе не гарантирует надёжность"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (length < 6) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
 @Composable
 private fun DataBackupCard(
     profileNickname: String,
@@ -983,7 +949,7 @@ private fun DataBackupCard(
                 } else {
                     Icon(
                         imageVector = Icons.Default.Download,
-                        contentDescription = "Сохранить прогресс в JSON",
+                        contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1003,7 +969,7 @@ private fun DataBackupCard(
                 } else {
                     Icon(
                         imageVector = Icons.Default.Upload,
-                        contentDescription = "Восстановить в этот профиль из JSON",
+                        contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1020,7 +986,7 @@ private fun DataBackupCard(
             ) {
                 Icon(
                     imageVector = Icons.Default.Download,
-                    contentDescription = "Экспортировать только партии в PGN",
+                    contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))

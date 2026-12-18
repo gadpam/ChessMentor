@@ -415,15 +415,17 @@ fun ChessBoard(
                         val isSelected = square == selectedSquare
                         val isCheckedKing = checkedKingPiece != Piece.NONE && piece == checkedKingPiece
 
-                        val description = if (piece == Piece.NONE) {
-                            "Пойти на $coord"
-                        } else {
-                            buildString {
+                        val description = buildString {
+                            if (piece == Piece.NONE) {
+                                append("Пойти на $coord")
+                            } else {
                                 append("$coord: ${describePieceRu(piece)}")
                                 if (isSelected) append(", выбрано")
                                 if (isLegalCapture) append(", можно побить")
                                 if (isCheckedKing) append(", шах")
                             }
+                            // Озвучиваем только уже видимую подсветку, не вычисляя подсказки сами.
+                            if (square in highlightedSquares) append(", подсвечено")
                         }
                         val actionLabel = when {
                             piece == Piece.NONE -> "Пойти на $coord"

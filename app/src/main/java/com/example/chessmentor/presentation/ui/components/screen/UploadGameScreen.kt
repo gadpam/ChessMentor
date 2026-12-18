@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1026,112 +1025,48 @@ internal fun UploadForm(
     val whitePlayerName = preview?.singleParsed?.metadata?.whiteName
     val blackPlayerName = preview?.singleParsed?.metadata?.blackName
 
-    Card {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp)
+    ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Панель быстрых действий: Вставить из буфера / Файл .pgn / Очистить
+            // Источники PGN и очистка формы остаются отдельными действиями.
             @OptIn(ExperimentalLayoutApi::class)
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val fontScale = LocalDensity.current.fontScale
-                val minSingleRowWidth = if (pgnInput.isNotEmpty()) 330 else 280
-                val wrapActions = maxWidth < (minSingleRowWidth * fontScale).dp
-                if (wrapActions) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onPasteFromClipboard,
+                    enabled = !isLoading,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Вставить")
+                }
+                FilledTonalButton(
+                    onClick = onPickFile,
+                    enabled = !isLoading,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Файл .pgn")
+                }
+                if (pgnInput.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClear,
+                        enabled = !isLoading,
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = onPasteFromClipboard,
-                            enabled = !isLoading,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentPaste,
-                                contentDescription = "Вставить из буфера обмена",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Вставить", maxLines = 1)
-                        }
-
-                        FilledTonalButton(
-                            onClick = onPickFile,
-                            enabled = !isLoading,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = "Выбрать файл .pgn",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Файл .pgn", maxLines = 1)
-                        }
-
-                        if (pgnInput.isNotEmpty()) {
-                            OutlinedIconButton(
-                                onClick = onClear,
-                                enabled = !isLoading,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Default.Clear, contentDescription = "Очистить")
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalButton(
-                            onClick = onPasteFromClipboard,
-                            enabled = !isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentPaste,
-                                contentDescription = "Вставить из буфера обмена",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Вставить", maxLines = 1)
-                        }
-
-                        FilledTonalButton(
-                            onClick = onPickFile,
-                            enabled = !isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = "Выбрать файл .pgn",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Файл .pgn", maxLines = 1)
-                        }
-
-                        if (pgnInput.isNotEmpty()) {
-                            OutlinedIconButton(
-                                onClick = onClear,
-                                enabled = !isLoading,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Default.Clear, contentDescription = "Очистить")
-                            }
-                        }
+                        Text("Очистить PGN")
                     }
                 }
             }

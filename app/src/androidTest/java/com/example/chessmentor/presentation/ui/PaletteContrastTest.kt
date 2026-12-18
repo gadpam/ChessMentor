@@ -26,6 +26,7 @@ class PaletteContrastTest {
                     add(m.onSurface to m.surface)
                     add(m.onSurfaceVariant to m.surfaceVariant)
                     add(m.onPrimary to m.primary)
+                    add(m.onPrimaryContainer to m.primaryContainer)
                     add(m.onErrorContainer to m.errorContainer)
                     for (accent in listOf(p.positive, p.negative, p.caution, p.inaccuracy, p.neutral, p.insight, p.brilliant, p.theory)) {
                         add(p.onAccent to accent)

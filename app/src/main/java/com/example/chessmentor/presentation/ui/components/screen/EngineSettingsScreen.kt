@@ -159,7 +159,7 @@ fun EngineSettingsScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        BottomButtons(
+        EngineSettingsActions(
             hasChanges = hasChanges,
             onSave = {
                 val validated = settings.validate()
@@ -363,7 +363,7 @@ private fun ThreadsSetting(
     SettingCard(
         icon = Icons.Default.Memory,
         title = "Потоки CPU",
-        subtitle = "Ядер на устройстве: $availableCores (оптимально: $recommended)",
+        subtitle = "Ядер на устройстве: $availableCores (ориентир: $recommended)",
         value = "$threads"
     ) {
         Column {
@@ -524,7 +524,7 @@ private fun SettingsInfo(
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
-                text = "Глубина 15–18 оптимально сочетает скорость и точность тактического разбора на смартфоне.",
+                text = "Это приблизительная оценка: скорость зависит от устройства и позиции.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -533,32 +533,40 @@ private fun SettingsInfo(
 }
 
 @Composable
-private fun BottomButtons(
+internal fun EngineSettingsActions(
     hasChanges: Boolean,
     onSave: () -> Unit,
     onReset: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        OutlinedButton(
-            onClick = onReset,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-        ) {
-            Text("По умолчанию")
-        }
-
-        Button(
-            onClick = onSave,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp),
-            enabled = hasChanges
-        ) {
-            Text("Сохранить")
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stack = maxWidth < (260 * LocalDensity.current.fontScale).dp
+        if (stack) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onSave,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    enabled = hasChanges
+                ) { Text("Сохранить") }
+                OutlinedButton(
+                    onClick = onReset,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("По умолчанию") }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onReset,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) { Text("По умолчанию") }
+                Button(
+                    onClick = onSave,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    enabled = hasChanges
+                ) { Text("Сохранить") }
+            }
         }
     }
 }

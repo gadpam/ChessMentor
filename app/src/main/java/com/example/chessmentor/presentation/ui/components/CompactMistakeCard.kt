@@ -2,8 +2,6 @@
 package com.example.chessmentor.presentation.ui.components
 
 import com.example.chessmentor.presentation.ui.components.theme.LocalChessPalette
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,10 +61,9 @@ fun CompactMistakeCard(
     }
     val inTimeTrouble = GameReviewHelper.isTimeTrouble(clockSeconds)
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = accentColor.copy(alpha = 0.11f)),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(10.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -131,16 +128,13 @@ fun CompactMistakeCard(
             }
 
             // Сравнение: сыграно → лучше
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 CompactMovePair(
                     label = "Сыграно",
@@ -235,8 +229,8 @@ private fun LabeledLineRow(
     accent: Color
 ) {
     Surface(
-        color = accent.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        shape = RoundedCornerShape(4.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -340,9 +334,9 @@ fun CompactPositionCard(
     val playerEval = if (playerColor == ChessColor.WHITE) evaluation else -evaluation
     val (icon, text, color) = getPositionInfo(playerEval)
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.1f)),
-        shape = RoundedCornerShape(10.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(6.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
