@@ -129,8 +129,10 @@ class CoachingCompactAccessibilityTest {
             }
         assertEquals("Expected a measured text layout for: $text", 1, layouts.size)
         val layout = layouts.single()
-        assertFalse("Text exceeds its layout width: $text", layout.didOverflowWidth)
-        assertFalse("Text exceeds its layout height: $text", layout.didOverflowHeight)
-        assertFalse("Text is ellipsized: $text", (0 until layout.lineCount).any(layout::isLineEllipsized))
+        val dimensions = "size=${layout.size}, constraints=${layout.layoutInput.constraints}, " +
+            "lineWidths=${(0 until layout.lineCount).map(layout::getLineWidth)}"
+        assertFalse("Text exceeds its layout width: $text ($dimensions)", layout.didOverflowWidth)
+        assertFalse("Text exceeds its layout height: $text ($dimensions)", layout.didOverflowHeight)
+        assertFalse("Text is ellipsized: $text ($dimensions)", (0 until layout.lineCount).any(layout::isLineEllipsized))
     }
 }
