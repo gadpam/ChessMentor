@@ -639,8 +639,12 @@ private fun TrainingBoardDetails(uiState: TrainingUiState) {
         SmartSessionProgressBar(uiState = uiState)
     }
     ExerciseMetaStrip(uiState = uiState)
-    UnifiedFeedbackPanel(uiState = uiState)
-    if ((uiState.isSolved || uiState.isSolutionRevealed) && !uiState.isFreeAnalysisMode) {
+    val finished = uiState.isSolved || uiState.isSolutionRevealed
+    if (!finished || uiState.isFreeAnalysisMode || !uiState.feedbackMessage.isNullOrBlank() ||
+        !uiState.exerciseSubtitle.isNullOrBlank()) {
+        UnifiedFeedbackPanel(uiState = uiState)
+    }
+    if (finished && !uiState.isFreeAnalysisMode) {
         SolutionResultInlineCard(uiState = uiState)
     }
 }
