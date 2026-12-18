@@ -1351,9 +1351,7 @@ internal fun RetryMistakePanel(
                     ) {
                         Text(
                             text = "Проверить на другой позиции",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
