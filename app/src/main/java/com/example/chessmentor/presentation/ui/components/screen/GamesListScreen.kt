@@ -694,15 +694,11 @@ fun GameCard(
         }
     }
     val actions: @Composable () -> Unit = {
-        val outcome = when (info.outcome) {
-            PgnParser.PlayerOutcome.WIN -> "+"
-            PgnParser.PlayerOutcome.LOSS -> "−"
-            PgnParser.PlayerOutcome.DRAW -> "="
-            PgnParser.PlayerOutcome.UNKNOWN -> "—"
-        }
+        val outcome = if (info.outcome == PgnParser.PlayerOutcome.UNKNOWN) "—" else info.outcome.displayName
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(outcome, Modifier.clearAndSetSemantics { contentDescription = info.outcome.displayName },
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
                 color = when (info.outcome) {
                     PgnParser.PlayerOutcome.WIN -> MaterialTheme.colorScheme.primary
                     PgnParser.PlayerOutcome.LOSS -> MaterialTheme.colorScheme.error
@@ -821,7 +817,7 @@ fun GameCard(
     Column(modifier = Modifier.fillMaxWidth()) {
         Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
             BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
-                val stacked = maxWidth < (255 * LocalDensity.current.fontScale).dp
+                val stacked = maxWidth < (300 * LocalDensity.current.fontScale).dp
                 if (stacked) {
                     Column { identity(); actions() }
                 } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

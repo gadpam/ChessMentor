@@ -101,6 +101,7 @@ class LibrarySearchTest {
             Box(Modifier.width(360.dp)) { GameCard(game, onClick = {}, onDelete = {}) }
         }
         ui.onNodeWithText("Rival").assertHeightIsAtLeast(48.dp)
+            .assert(hasContentDescription("Победа"))
             .assert(hasContentDescription("Точность: 50.9%"))
         check(ui.onNodeWithText("Rival").getUnclippedBoundsInRoot().height <= 64.dp)
         ui.onNodeWithText("Зевки").assertDoesNotExist()

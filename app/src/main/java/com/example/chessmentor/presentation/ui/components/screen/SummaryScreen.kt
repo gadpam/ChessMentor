@@ -53,6 +53,7 @@ import com.example.chessmentor.presentation.ui.components.AnalysisProgressDialog
 import com.example.chessmentor.presentation.ui.components.BoardThemes
 import com.example.chessmentor.presentation.ui.components.ChessBoard
 import com.example.chessmentor.presentation.ui.components.EvaluationGraph
+import com.example.chessmentor.presentation.ui.components.MoveQualityBadge
 import com.example.chessmentor.presentation.viewmodel.BoardViewModel
 import com.example.chessmentor.presentation.viewmodel.GameViewModel
 import com.github.bhlangonijr.chesslib.Board
@@ -250,25 +251,6 @@ private fun SummaryScreenContent(
             )
         }
 
-        // Интерактивная мини-доска ключевой позиции выше сгиба (переломный ход или финал)
-        item {
-            SummaryMiniBoardCard(
-                board = previewBoard,
-                lastMove = previewLastMove,
-                flipped = game.playerColor == ChessColor.BLACK,
-                boardTheme = boardTheme,
-                title = previewTitle,
-                subtitle = previewNote,
-                evalCp = previewEval,
-                onClick = {
-                    if (previewMoveIndex >= 0) {
-                        boardViewModel.goToMove(previewMoveIndex)
-                    }
-                    onReviewClick()
-                }
-            )
-        }
-
         // Быстрые действия: интерактивный разбор на доске + мост «Ошибки партии → Тренировка»
         item {
             SummaryActionRow(
@@ -283,19 +265,6 @@ private fun SummaryScreenContent(
                     }
                 }
             )
-        }
-
-        // Тренерский вывод: переломный момент, фазы, цейтнот и упущенные шансы
-        if (coachReport != null) {
-            item {
-                CoachSummaryCard(
-                    report = coachReport,
-                    onJumpToTurningPoint = { moveIndex ->
-                        boardViewModel.goToMove(moveIndex)
-                        onReviewClick()
-                    }
-                )
-            }
         }
 
         // Основные метрики (точность игрока vs соперника + точность по фазам)
@@ -346,6 +315,38 @@ private fun SummaryScreenContent(
                     null
                 }
             )
+        }
+
+        // Позиция и переход к ней остаются доступны после главных метрик
+        item(key = "position-preview") {
+            SummaryMiniBoardCard(
+                board = previewBoard,
+                lastMove = previewLastMove,
+                flipped = game.playerColor == ChessColor.BLACK,
+                boardTheme = boardTheme,
+                title = previewTitle,
+                subtitle = previewNote,
+                evalCp = previewEval,
+                onClick = {
+                    if (previewMoveIndex >= 0) {
+                        boardViewModel.goToMove(previewMoveIndex)
+                    }
+                    onReviewClick()
+                }
+            )
+        }
+
+        // Тренерский вывод: переломный момент, фазы, цейтнот и упущенные шансы
+        if (coachReport != null) {
+            item {
+                CoachSummaryCard(
+                    report = coachReport,
+                    onJumpToTurningPoint = { moveIndex ->
+                        boardViewModel.goToMove(moveIndex)
+                        onReviewClick()
+                    }
+                )
+            }
         }
 
         // Предложение запустить или повторить анализ, если данных нет
@@ -1476,6 +1477,18 @@ fun KeyMomentsCard(
     onMomentClick: (KeyMoment) -> Unit,
     onPracticeMoment: ((KeyMoment) -> Unit)? = null
 ) {
+    if (keyMoments.isEmpty()) {
+        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Качество ходов", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Text("Пока нет данных о качестве ходов", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
     var selectedFilter by rememberSaveable { mutableStateOf(GameReviewHelper.MomentFilter.ALL) }
     var showAllMoments by rememberSaveable { mutableStateOf(false) }
 
@@ -1709,7 +1722,11 @@ fun KeyMomentItemCompact(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier.widthIn(min = 52.dp)
     ) {
-        Icon(quality.getIcon(), contentDescription = quality.getDisplayName(), modifier = Modifier.size(24.dp))
+        if (quality == MoveQuality.EXCELLENT) {
+            Icon(quality.getIcon(), contentDescription = quality.getDisplayName(), modifier = Modifier.size(24.dp))
+        } else {
+            MoveQualityBadge(moveQuality = quality, size = 24.dp)
+        }
 
         Text(
             text = "$count",

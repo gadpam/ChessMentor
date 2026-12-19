@@ -46,6 +46,7 @@ class PgnPreviewTest {
                 }
             }
         }
+        ui.onNodeWithText("Источник партии").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Вставить").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("Файл .pgn").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("Очистить PGN").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()

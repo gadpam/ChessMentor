@@ -1025,14 +1025,13 @@ internal fun UploadForm(
     val whitePlayerName = preview?.singleParsed?.metadata?.whiteName
     val blackPlayerName = preview?.singleParsed?.metadata?.blackName
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(6.dp)
-    ) {
+    Surface(color = MaterialTheme.colorScheme.background) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            Text("Источник партии", style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold)
             // Источники PGN и очистка формы остаются отдельными действиями.
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(

@@ -49,6 +49,7 @@ class ProfileHeaderTest {
                 }
             }
         }
+        ui.onNodeWithText("Здравствуйте").assertIsDisplayed()
         val profile = ui.onNodeWithText(nickname).assertIsDisplayed()
         ui.onNodeWithText("Рейтинг", substring = true).assertDoesNotExist()
         val button = ui.onNodeWithContentDescription("Открыть настройки").assertIsDisplayed()

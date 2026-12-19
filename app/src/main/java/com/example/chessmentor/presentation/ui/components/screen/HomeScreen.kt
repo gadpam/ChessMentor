@@ -715,14 +715,17 @@ internal fun UserHeader(
             }
         }
 
-        Text(
-            user.nickname,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Здравствуйте", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                user.nickname,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         IconButton(onClick = onSettingsClick, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Settings, contentDescription = "Открыть настройки")
@@ -756,8 +759,8 @@ fun DailyPuzzleWidget(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(6.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(8.dp)
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
                 val fontScale = LocalDensity.current.fontScale

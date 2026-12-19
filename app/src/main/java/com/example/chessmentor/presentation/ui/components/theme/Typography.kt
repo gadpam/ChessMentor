@@ -15,7 +15,7 @@ internal val MentorTypography = base.copy(
         fontSize = 28.sp, lineHeight = 36.sp),
     headlineSmall = base.headlineSmall.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
         fontSize = 24.sp, lineHeight = 30.sp),
-    titleLarge = base.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
+    titleLarge = base.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp, lineHeight = 28.sp),
     titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp, lineHeight = 24.sp),
@@ -28,8 +28,8 @@ internal val MentorTypography = base.copy(
     // Метки и кнопки
     labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp, lineHeight = 20.sp),
-    labelMedium = base.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp),
-    labelSmall = base.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+    labelMedium = base.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+    labelSmall = base.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
     // Моноширина для цифр (оценки, часы, ACPL, рейтинг)
     displayLarge = base.displayLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
         fontSize = 32.sp, lineHeight = 40.sp),

@@ -21,12 +21,27 @@ import com.example.chessmentor.domain.entity.MoveQuality
 import com.example.chessmentor.presentation.ui.components.screen.GraphMovePicker
 import com.example.chessmentor.presentation.ui.components.screen.EvaluationGraphCard
 import com.example.chessmentor.presentation.ui.components.screen.KeyMomentsCard
+import com.example.chessmentor.presentation.ui.components.screen.KeyMomentItemCompact
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class GraphMovePickerTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun noMoveQualityDataIsNotPresentedAsZeroCounts() {
+        ui.setContent { KeyMomentsCard(emptyList(), onMomentClick = {}) }
+        ui.onNodeWithText("Пока нет данных о качестве ходов").assertIsDisplayed()
+        ui.onNodeWithText("0").assertDoesNotExist()
+    }
+
+    @Test fun compactMoveQualityKeepsSymbolLabelAndRealCount() {
+        ui.setContent { KeyMomentItemCompact(quality = MoveQuality.BLUNDER, count = 2) }
+        ui.onNodeWithContentDescription("Зевок").assertIsDisplayed()
+        ui.onNodeWithText("??").assertIsDisplayed()
+        ui.onNodeWithText("2").assertIsDisplayed()
+        ui.onNodeWithText("Зевок").assertIsDisplayed()
+    }
 
     @Test fun selectedGraphMoveHasLargeTouchTargetAndOpensExactPly() {
         val opened = mutableListOf<Int>()
