@@ -93,7 +93,9 @@ class ChessComImportTest {
             )
         }
         ui.onNodeWithText("Загружено за месяц: 25", substring = true).assertExists()
-        ui.onNodeWithText("Opponent25").performScrollTo().performClick()
+        ui.onNodeWithText("Opponent25").performScrollTo().assertIsOff().performClick()
+        ui.onNodeWithText("Opponent25").assertIsOn()
+        ui.onNodeWithText("Выбрано: 1").assertIsDisplayed()
         ui.onNodeWithText("Импортировать выбранные (1)").assertIsEnabled()
         ui.onNodeWithText("Opponent15").assertDoesNotExist()
         ui.onNodeWithText("Показать ещё 10 (осталось 15)").performScrollTo().performClick()

@@ -1,6 +1,8 @@
 package com.example.chessmentor.presentation.ui.components.screen
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
@@ -10,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -79,8 +83,9 @@ internal fun ChessComImportDialog(
                 .imePadding()
                 .padding(16.dp)
                 .heightIn(max = 680.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp
+            shape = MaterialTheme.shapes.large,
+            color = colors.surface,
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier
@@ -248,6 +253,8 @@ internal fun ChessComImportDialog(
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (checked) colors.primaryContainer else Color.Transparent)
                                         .toggleable(
                                             value = checked,
                                             enabled = !game.inLibrary,
@@ -257,7 +264,7 @@ internal fun ChessComImportDialog(
                                             }
                                         )
                                         .heightIn(min = 48.dp)
-                                        .padding(vertical = 8.dp),
+                                        .padding(horizontal = 4.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(checked, onCheckedChange = null, enabled = !game.inLibrary)
@@ -296,6 +303,11 @@ internal fun ChessComImportDialog(
                             }
                         }
                     }
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+                if (selected.isNotEmpty()) {
+                    Text("Выбрано: ${selected.size}", style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurfaceVariant)
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),

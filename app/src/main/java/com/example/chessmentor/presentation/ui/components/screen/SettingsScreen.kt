@@ -466,10 +466,11 @@ private fun ProfileCard(
     email: String,
     onNicknameChange: (String) -> Unit
 ) {
-    Card {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Person, contentDescription = "Профиль", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text("Профиль", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
@@ -521,10 +522,11 @@ internal fun ParametersCard(
     onSoundToggle: (Boolean) -> Unit,
     onThemeSelect: (String) -> Unit
 ) {
-    Card {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Tune, contentDescription = "Оформление и звук", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text("Оформление и звук", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
@@ -548,6 +550,7 @@ internal fun ParametersCard(
                     FilterChip(
                         selected = selected,
                         onClick = { onAppThemeChange(mode) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         label = {
                             Text(
                                 text = mode.label,
@@ -906,7 +909,7 @@ internal fun PasswordLengthNotice(length: Int) {
 }
 
 @Composable
-private fun DataBackupCard(
+internal fun DataBackupCard(
     profileNickname: String,
     totalGames: Int,
     analyzedGames: Int,
@@ -919,20 +922,25 @@ private fun DataBackupCard(
 ) {
     val isBusy = isExporting || isImporting
 
-    Card {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Storage, contentDescription = "Данные и резервная копия", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text("Данные и резервная копия", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
 
             Text(
-                text = "Партий: $totalGames (разобрано: $analyzedGames) · Попыток в тренажёре: $totalAttempts. " +
-                    "JSON сохраняет партии, разборы и прогресс для переноса; восстановление загружает их в текущий профиль «$profileNickname» без пароля.",
+                text = "Партий: $totalGames · разобрано: $analyzedGames · попыток: $totalAttempts",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "JSON сохраняет партии, разборы и прогресс для переноса; восстановление загружает их в текущий профиль «$profileNickname» без пароля.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

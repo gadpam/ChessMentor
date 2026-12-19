@@ -181,12 +181,13 @@ fun EngineSettingsScreen(
 }
 
 @Composable
-private fun ProfilesSection(
+internal fun ProfilesSection(
     currentSettings: EngineSettings,
     availableCores: Int,
     onProfileSelected: (EngineSettings) -> Unit
 ) {
-    Card {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = "Профиль анализа",
@@ -426,6 +427,7 @@ private fun HashSetting(
                 FilterChip(
                     selected = hashSizeMb == size,
                     onClick = { onHashChange(size) },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     label = { Text("$size МБ", maxLines = 1) }
                 )
             }
@@ -441,15 +443,15 @@ private fun SettingCard(
     value: String,
     content: @Composable () -> Unit
 ) {
-    Card {
-        Column(modifier = Modifier.padding(16.dp)) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = title,
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -475,12 +477,24 @@ private fun SettingCard(
 
             Spacer(modifier = Modifier.height(14.dp))
             content()
+            HorizontalDivider(modifier = Modifier.padding(top = 12.dp),
+                color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
 
+internal fun selectedEnginePreset(settings: EngineSettings, availableCores: Int): String? {
+    val cores = availableCores.coerceAtLeast(1)
+    return when (settings) {
+        EngineSettings.fast() -> "Быстрый"
+        EngineSettings.default().let { it.copy(threads = it.threads.coerceAtMost(cores)) } -> "Стандарт"
+        EngineSettings.deep().let { it.copy(threads = it.threads.coerceAtMost(cores)) } -> "Глубокий"
+        else -> null
+    }
+}
+
 @Composable
-private fun SettingsInfo(
+internal fun SettingsInfo(
     settings: EngineSettings,
     availableCores: Int
 ) {
@@ -516,7 +530,7 @@ private fun SettingsInfo(
                 .coerceAtLeast(8)
 
             Text(
-                text = "• Профиль: ${settings.getProfileName()} (~${String.format(Locale.US, "%.1f", estimatedPerMove)} сек/ход)",
+                text = "• ${selectedEnginePreset(settings, availableCores) ?: "Ручная настройка"} · ~${String.format(Locale.US, "%.1f", estimatedPerMove)} сек/ход",
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
