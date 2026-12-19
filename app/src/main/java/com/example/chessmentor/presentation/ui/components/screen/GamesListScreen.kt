@@ -589,6 +589,18 @@ private fun LibrarySearchAndFilters(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        val activeConditions = buildList {
+            if (activeFilter != LibraryFilter.ALL) add(activeFilter.label)
+            if (activePeriod != StatsPeriod.ALL) add("Период: ${activePeriod.displayName}")
+            if (searchQuery.isNotBlank()) add("Поиск: $searchQuery")
+        }
+        if (activeConditions.isNotEmpty()) {
+            Text(
+                text = "Условия: ${activeConditions.joinToString(" · ")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         if (shownCount > 0 && (activeFilter != LibraryFilter.ALL || activePeriod != StatsPeriod.ALL || searchQuery.isNotBlank())) {
             TextButton(onClick = onShowAll) { Text("Показать все партии") }
         }

@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -1112,6 +1114,25 @@ internal fun AccuracyTrendCard(
                             )
                         }
                     }
+                }
+            }
+
+            // The chart remains touchable, but every point is also reachable without canvas gestures.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Выбрать партию", style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = { selectedIdx = (safeIndex - 1).coerceAtLeast(0) },
+                    enabled = safeIndex > 0, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Предыдущая партия графика")
+                }
+                Text("${safeIndex + 1} / ${points.size}", style = MaterialTheme.typography.labelMedium)
+                IconButton(onClick = { selectedIdx = (safeIndex + 1).coerceAtMost(points.lastIndex) },
+                    enabled = safeIndex < points.lastIndex, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Следующая партия графика")
                 }
             }
 

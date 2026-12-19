@@ -82,6 +82,7 @@ class LibrarySearchTest {
         visibleText("Запрос: «missing»\nФильтр: В очереди").assertIsDisplayed()
         ui.onNodeWithContentDescription("Очистить поиск").performScrollTo().performClick()
         visibleText("Показано: 1 из 3 · Сначала новые").assertIsDisplayed()
+        visibleText("Условия: В очереди").assertIsDisplayed()
         ui.onNodeWithContentDescription("Поиск и фильтры").performScrollTo().performClick()
         ui.onNode(hasSetTextAction()).assertDoesNotExist()
         visibleText("В очереди · Сначала новые · 1 из 3").performClick()

@@ -1,6 +1,8 @@
 package com.example.chessmentor.presentation.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -51,6 +53,27 @@ class StatisticsPeriodTest {
         ui.runOnIdle { shownPoints = points; trend = TrendDirection.STABLE }
         ui.onNodeWithText("скользящая средняя (до 5)", substring = true).assertIsDisplayed()
         ui.onNodeWithText("для тренда нужно от 4", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun chartCanSelectAndOpenAnyGameWithoutTouchingCanvas() {
+        val points = (1..3).map { index ->
+            AccuracyTrendPoint(index.toLong(), 0L, "18.12.2026", 70.0 + index, 75.0,
+                PgnParser.PlayerOutcome.DRAW, ChessColor.WHITE, null, "Соперник $index", 0)
+        }
+        var opened: Long? = null
+        ui.setContent {
+            Box(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                AccuracyTrendCard(points, TrendDirection.STABLE, 0.0) { opened = it }
+            }
+        }
+        ui.onNodeWithContentDescription("Предыдущая партия графика").performScrollTo().performClick()
+        ui.onNodeWithText("Соперник 2", substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Разбор").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(2L, opened) }
+        ui.onNodeWithContentDescription("Предыдущая партия графика").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Предыдущая партия графика").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Следующая партия графика").performClick()
+        ui.onNodeWithText("Соперник 2", substring = true).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun reconstructedRatingHistoryIsClearlyLabeled() {
