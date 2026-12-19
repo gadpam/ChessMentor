@@ -10,9 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -32,7 +30,7 @@ class TrainingBoardLayoutTest {
     @Test fun portraitBodyWiderThanTallKeepsWholeBoardAndScrollableDetails() {
         var solved by mutableStateOf(false)
         ui.setContent {
-            Box(Modifier.width(360.dp).height(260.dp)) {
+            Box(Modifier.width(360.dp).height(260.dp).testTag("viewport")) {
                 TrainingBoardArea(
                     uiState = TrainingUiState(
                         isSolved = solved,
@@ -42,11 +40,17 @@ class TrainingBoardLayoutTest {
                         solutionSanLine = "1... Rxc5"
                     ),
                     isLandscape = false,
-                    boardSlot = { modifier -> Box(modifier.aspectRatio(1f).testTag("board")) }
+                    boardSlot = { modifier -> Box(modifier.aspectRatio(1f).testTag("board")) },
+                    controlsSlot = { Text("Действие") }
                 )
             }
         }
-        ui.onNodeWithTag("board").assertIsDisplayed().assertWidthIsAtLeast(360.dp).assertHeightIsAtLeast(360.dp)
+        val viewport = ui.onNodeWithTag("viewport").getUnclippedBoundsInRoot()
+        val board = ui.onNodeWithTag("board").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(viewport.width.value, board.width.value, 0.5f)
+        assertEquals(board.width.value, board.height.value, 0.5f)
+        assertTrue(board.height > viewport.height)
+        ui.onNodeWithText("Действие").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Решение: 1... Rxc5").assertDoesNotExist()
         ui.runOnIdle { solved = true }
         ui.onNodeWithText("Мотив: Незащищённая фигура").performScrollTo().assertIsDisplayed()
