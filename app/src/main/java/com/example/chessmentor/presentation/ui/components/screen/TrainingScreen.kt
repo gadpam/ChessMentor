@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -126,6 +128,7 @@ import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
+import kotlinx.coroutines.launch
 
 @Composable
 fun TrainingScreen(
@@ -280,11 +283,79 @@ fun TrainingScreen(
         }.toSet()
     }
 
+    val trainingScroll = rememberScrollState()
+    val trainingScope = rememberCoroutineScope()
     val layoutDirection = LocalLayoutDirection.current
     val topInset = paddingValues.calculateTopPadding()
     val bottomInset = paddingValues.calculateBottomPadding()
     val startInset = paddingValues.calculateStartPadding(layoutDirection)
     val endInset = paddingValues.calculateEndPadding(layoutDirection)
+
+    val trainingControls: @Composable () -> Unit = {
+            if (!uiState.isLoading && uiState.hasActiveExercise) {
+                BottomControlPanel(
+                    uiState = uiState,
+                    bottomInset = bottomInset,
+                    startInset = startInset,
+                    endInset = endInset,
+                    onRetryCheck = viewModel::retryMoveCheck,
+                    onReturnFromCheck = viewModel::returnFromMoveCheck,
+                    onNextExercise = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        trainingScope.launch { trainingScroll.scrollTo(0) }
+                        viewModel.loadNextExercise()
+                    },
+                    onHint = { viewModel.onHintClicked() },
+                    onShowBetterMove = { viewModel.onShowBetterMoveClicked() },
+                    onRevealSolution = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        viewModel.onRevealSolution()
+                    },
+                    onSkip = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        trainingScope.launch { trainingScroll.scrollTo(0) }
+                        viewModel.onSkipExercise()
+                    },
+                    onReviewFirst = {
+                        selectedSquare = null
+                        viewModel.onReviewFirst()
+                    },
+                    onReviewPrev = {
+                        selectedSquare = null
+                        viewModel.onReviewPrev()
+                    },
+                    onReviewNext = {
+                        selectedSquare = null
+                        viewModel.onReviewNext()
+                    },
+                    onReviewLast = {
+                        selectedSquare = null
+                        viewModel.onReviewLast()
+                    },
+                    onToggleFreeAnalysis = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        viewModel.onToggleFreeAnalysis()
+                    },
+                    onUndoAnalysis = {
+                        selectedSquare = null
+                        viewModel.onUndoAnalysisMove()
+                    },
+                    onPlayEngineBest = {
+                        selectedSquare = null
+                        viewModel.onPlayEngineBestInAnalysis()
+                    },
+                    onResumeTraining = {
+                        selectedSquare = null
+                        pendingPromotion = null
+                        viewModel.onResumeTraining()
+                    }
+                )
+            }
+    }
 
     Scaffold(
         modifier = Modifier.consumeWindowInsets(paddingValues),
@@ -308,6 +379,7 @@ fun TrainingScreen(
                             onSelectMode = { mode ->
                                 selectedSquare = null
                                 pendingPromotion = null
+                                trainingScope.launch { trainingScroll.scrollTo(0) }
                                 viewModel.selectMode(mode)
                             }
                         )
@@ -347,69 +419,6 @@ fun TrainingScreen(
                     onToggleSound = { soundEnabled = !soundEnabled }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            }
-        },
-        bottomBar = {
-            if (!uiState.isLoading && uiState.hasActiveExercise) {
-                BottomControlPanel(
-                    uiState = uiState,
-                    bottomInset = bottomInset,
-                    startInset = startInset,
-                    endInset = endInset,
-                    onRetryCheck = viewModel::retryMoveCheck,
-                    onReturnFromCheck = viewModel::returnFromMoveCheck,
-                    onNextExercise = {
-                        selectedSquare = null
-                        pendingPromotion = null
-                        viewModel.loadNextExercise()
-                    },
-                    onHint = { viewModel.onHintClicked() },
-                    onShowBetterMove = { viewModel.onShowBetterMoveClicked() },
-                    onRevealSolution = {
-                        selectedSquare = null
-                        pendingPromotion = null
-                        viewModel.onRevealSolution()
-                    },
-                    onSkip = {
-                        selectedSquare = null
-                        pendingPromotion = null
-                        viewModel.onSkipExercise()
-                    },
-                    onReviewFirst = {
-                        selectedSquare = null
-                        viewModel.onReviewFirst()
-                    },
-                    onReviewPrev = {
-                        selectedSquare = null
-                        viewModel.onReviewPrev()
-                    },
-                    onReviewNext = {
-                        selectedSquare = null
-                        viewModel.onReviewNext()
-                    },
-                    onReviewLast = {
-                        selectedSquare = null
-                        viewModel.onReviewLast()
-                    },
-                    onToggleFreeAnalysis = {
-                        selectedSquare = null
-                        pendingPromotion = null
-                        viewModel.onToggleFreeAnalysis()
-                    },
-                    onUndoAnalysis = {
-                        selectedSquare = null
-                        viewModel.onUndoAnalysisMove()
-                    },
-                    onPlayEngineBest = {
-                        selectedSquare = null
-                        viewModel.onPlayEngineBestInAnalysis()
-                    },
-                    onResumeTraining = {
-                        selectedSquare = null
-                        pendingPromotion = null
-                        viewModel.onResumeTraining()
-                    }
-                )
             }
         }
     ) { innerPadding ->
@@ -561,11 +570,12 @@ fun TrainingScreen(
                     uiState = uiState,
                     isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE,
                     boardSlot = boardSlot,
+                    controlsSlot = trainingControls,
+                    contentPaddingBottom = bottomInset,
+                    scrollState = trainingScroll,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(start = startInset, end = endInset)
-                        .padding(horizontal = 10.dp)
                 )
             }
         }
@@ -590,58 +600,80 @@ fun TrainingScreen(
     }
 }
 
-/** The available body can be wider than tall even on a portrait phone. */
+/** Keeps the board's geometry independent of feedback and control content. */
 @Composable
 internal fun TrainingBoardArea(
     uiState: TrainingUiState,
     isLandscape: Boolean,
     boardSlot: @Composable (Modifier) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    controlsSlot: @Composable () -> Unit = {},
+    contentPaddingBottom: Dp = 0.dp,
+    scrollState: ScrollState = rememberScrollState()
 ) {
     BoxWithConstraints(modifier) {
-        if (isLandscape && maxWidth > maxHeight && maxHeight < 460.dp) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 4.dp),
-                    contentAlignment = Alignment.Center) {
-                    boardSlot(Modifier)
-                }
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                        .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+        val compactLandscape = isLandscape && maxWidth > maxHeight && maxHeight < 460.dp
+        val width = maxWidth
+        val viewportHeight = maxHeight
+        val feedbackHeight = 80.dp * LocalDensity.current.fontScale.coerceIn(1f, 2f)
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(scrollState),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (compactLandscape) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(viewportHeight),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TrainingBoardDetails(uiState)
+                    Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center) {
+                        boardSlot(Modifier)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TrainingBoardDetails(uiState, includeFeedback = true)
+                    }
                 }
-            }
-        } else {
-            // Use the full available width where possible, but keep the complete
-            // board visible when the fixed controls leave a short viewport.
-            val boardSide = minOf(maxWidth, maxHeight, 480.dp)
-            Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                boardSlot(Modifier.size(boardSide))
-                TrainingBoardDetails(uiState)
+                controlsSlot()
+            } else {
+                // A reserved feedback region lets its contents change without moving the board.
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(feedbackHeight)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        val finished = uiState.isSolved || uiState.isSolutionRevealed
+                        if (!finished || uiState.isFreeAnalysisMode ||
+                            !uiState.feedbackMessage.isNullOrBlank() || !uiState.exerciseSubtitle.isNullOrBlank()) {
+                            UnifiedFeedbackPanel(uiState)
+                        }
+                    }
+                }
+                // The scrollable page, not feedback or controls, absorbs height pressure.
+                boardSlot(Modifier.size(minOf(width, 480.dp)))
+                controlsSlot()
+                Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = contentPaddingBottom)) {
+                    TrainingBoardDetails(uiState, includeFeedback = false)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TrainingBoardDetails(uiState: TrainingUiState) {
+private fun TrainingBoardDetails(uiState: TrainingUiState, includeFeedback: Boolean) {
     if (uiState.mode is TrainingMode.SmartSession && uiState.sessionStepNumber > 0) {
         SmartSessionProgressBar(uiState = uiState)
     }
     ExerciseMetaStrip(uiState = uiState)
     val finished = uiState.isSolved || uiState.isSolutionRevealed
-    if (!finished || uiState.isFreeAnalysisMode || !uiState.feedbackMessage.isNullOrBlank() ||
-        !uiState.exerciseSubtitle.isNullOrBlank()) {
+    if (includeFeedback && (!finished || uiState.isFreeAnalysisMode || !uiState.feedbackMessage.isNullOrBlank() ||
+        !uiState.exerciseSubtitle.isNullOrBlank())) {
         UnifiedFeedbackPanel(uiState = uiState)
     }
     if (finished && !uiState.isFreeAnalysisMode) {

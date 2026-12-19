@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.example.chessmentor.presentation.ui.components.screen.TrainingBoardArea
 import com.example.chessmentor.presentation.viewmodel.TrainingUiState
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -44,7 +46,7 @@ class TrainingBoardLayoutTest {
                 )
             }
         }
-        ui.onNodeWithTag("board").assertIsDisplayed().assertWidthIsAtLeast(260.dp).assertHeightIsAtLeast(260.dp)
+        ui.onNodeWithTag("board").assertIsDisplayed().assertWidthIsAtLeast(360.dp).assertHeightIsAtLeast(360.dp)
         ui.onNodeWithText("Решение: 1... Rxc5").assertDoesNotExist()
         ui.runOnIdle { solved = true }
         ui.onNodeWithText("Мотив: Незащищённая фигура").performScrollTo().assertIsDisplayed()
@@ -65,4 +67,33 @@ class TrainingBoardLayoutTest {
         val details = ui.onNodeWithText("Тактический практикум").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(details.left >= board.right)
     }
+    @Test fun boardGeometryDoesNotChangeWithFeedbackOrControlHeight() {
+        var state by mutableStateOf(TrainingUiState())
+        ui.setContent {
+            Box(Modifier.width(360.dp).height(620.dp)) {
+                TrainingBoardArea(
+                    uiState = state, isLandscape = false,
+                    boardSlot = { modifier -> Box(modifier.aspectRatio(1f).testTag("board")) },
+                    controlsSlot = {
+                        if (state.isSolved) {
+                            Text("Следующая задача", Modifier.height(160.dp))
+                        } else {
+                            Text("Помощь", Modifier.height(48.dp))
+                        }
+                    }
+                )
+            }
+        }
+        val initial = ui.onNodeWithTag("board").getUnclippedBoundsInRoot()
+        ui.runOnIdle { state = state.copy(feedbackMessage = "Неверный ход") }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+        ui.runOnIdle { state = state.copy(feedbackMessage = "Объяснение ошибки. ".repeat(20)) }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+        ui.runOnIdle { state = state.copy(isSolved = true, feedbackMessage = "Решено",
+            solutionSanLine = "1... Rxc5", postSolveExplanation = "Разбор решения") }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+        ui.runOnIdle { state = state.copy(isFreeAnalysisMode = true, feedbackMessage = "Анализ") }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+    }
+
 }
