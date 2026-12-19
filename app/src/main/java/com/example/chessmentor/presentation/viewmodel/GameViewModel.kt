@@ -397,34 +397,38 @@ class GameViewModel(
                     "Ошибка импорта Chess.com: ${e.localizedMessage ?: "сбой записи"}"
                 }
             } finally {
-                isImporting.value = false
-                if (currentUser.value?.id == userId) {
-                    val confirmedCount = priorPartialSaved + saved + duplicates
-                    val alreadyDelivered = confirmedCount > 0 &&
-                        libraryRevision > startRevision &&
-                        !libraryRefreshError.value &&
-                        libraryJob?.isActive == true
-                    if (confirmedCount > 0 && !alreadyDelivered) {
-                        unconfirmedLibraryWrite = true
-                        pendingLibraryRefresh.value = true
-                    }
-                    val refreshed = refreshLibraryDataInternal(userId)
-                    if (!refreshed || libraryRefreshError.value) {
-                        if (confirmedCount > 0) {
+                // Keep import busy until the post-write refresh and callback finish.
+                try {
+                    if (currentUser.value?.id == userId) {
+                        val confirmedCount = priorPartialSaved + saved + duplicates
+                        val alreadyDelivered = confirmedCount > 0 &&
+                            libraryRevision > startRevision &&
+                            !libraryRefreshError.value &&
+                            libraryJob?.isActive == true
+                        if (confirmedCount > 0 && !alreadyDelivered) {
                             unconfirmedLibraryWrite = true
                             pendingLibraryRefresh.value = true
-                            val savedNotice = priorPartialSaved + saved
-                            if (!message.value.startsWith("Ошибка: Частичный импорт")) {
-                                message.value = if (savedNotice > 0) {
-                                    "Ошибка: Партии сохранены ($savedNotice), но не удалось обновить список библиотеки."
-                                } else {
-                                    "Ошибка: Не удалось обновить список библиотеки."
+                        }
+                        val refreshed = refreshLibraryDataInternal(userId)
+                        if (!refreshed || libraryRefreshError.value) {
+                            if (confirmedCount > 0) {
+                                unconfirmedLibraryWrite = true
+                                pendingLibraryRefresh.value = true
+                                val savedNotice = priorPartialSaved + saved
+                                if (!message.value.startsWith("Ошибка: Частичный импорт")) {
+                                    message.value = if (savedNotice > 0) {
+                                        "Ошибка: Партии сохранены ($savedNotice), но не удалось обновить список библиотеки."
+                                    } else {
+                                        "Ошибка: Не удалось обновить список библиотеки."
+                                    }
                                 }
                             }
+                        } else if (succeeded && confirmedCount > 0) {
+                            onImportedToLibrary()
                         }
-                    } else if (succeeded && confirmedCount > 0) {
-                        onImportedToLibrary()
                     }
+                } finally {
+                    isImporting.value = false
                 }
             }
         }
