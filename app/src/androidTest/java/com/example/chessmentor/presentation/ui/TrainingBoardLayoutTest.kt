@@ -47,9 +47,13 @@ class TrainingBoardLayoutTest {
         }
         val viewport = ui.onNodeWithTag("viewport").getUnclippedBoundsInRoot()
         val board = ui.onNodeWithTag("board").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertEquals(viewport.width.value, board.width.value, 0.5f)
-        assertEquals(board.width.value, board.height.value, 0.5f)
-        assertTrue(board.height > viewport.height)
+        val viewportWidth = viewport.right - viewport.left
+        val viewportHeight = viewport.bottom - viewport.top
+        val boardWidth = board.right - board.left
+        val boardHeight = board.bottom - board.top
+        assertEquals(viewportWidth.value, boardWidth.value, 0.5f)
+        assertEquals(boardWidth.value, boardHeight.value, 0.5f)
+        assertTrue(boardHeight > viewportHeight)
         ui.onNodeWithText("Действие").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Решение: 1... Rxc5").assertDoesNotExist()
         ui.runOnIdle { solved = true }
