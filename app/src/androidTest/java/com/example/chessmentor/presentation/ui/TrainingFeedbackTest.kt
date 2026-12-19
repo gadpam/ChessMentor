@@ -80,6 +80,33 @@ class TrainingFeedbackTest {
         ui.onNodeWithText("Другая позиция").assertIsDisplayed()
     }
 
+    @Test fun feedbackDialogClosesWhenExerciseSubtitleChanges() {
+        var subtitle by mutableStateOf("Первая задача")
+        ui.setContent { UnifiedFeedbackPanel(TrainingUiState(exerciseSubtitle = subtitle)) }
+        ui.onNodeWithText("Подробнее").performClick()
+        ui.onNodeWithText("К доске").assertIsDisplayed()
+        ui.runOnIdle { subtitle = "Другая задача" }
+        ui.onNodeWithText("К доске").assertDoesNotExist()
+        ui.onNodeWithText("Другая задача").assertIsDisplayed()
+    }
+
+    @Test fun explanationDoesNotExposeSolutionBeforeReveal() {
+        var revealed by mutableStateOf(false)
+        ui.setContent {
+            UnifiedFeedbackPanel(TrainingUiState(feedbackMessage = "Попробуйте ещё раз",
+                solutionSanLine = "1. Nc7+", postSolveExplanation = "Скрытое объяснение",
+                isSolutionRevealed = revealed))
+        }
+        ui.onNodeWithText("Подробнее").performClick()
+        ui.onNodeWithText("1. Nc7+", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Скрытое объяснение", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("К доске").performClick()
+        ui.runOnIdle { revealed = true }
+        ui.onNodeWithText("Подробнее").performClick()
+        ui.onNodeWithText("1. Nc7+", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("Скрытое объяснение", substring = true).assertIsDisplayed()
+    }
+
     @Test fun revealedSolutionKeepsLineAndScheduleInDetailsOnly() {
         val interval = "Вернёмся к задаче через 10 мин"
         ui.setContent { UnifiedFeedbackPanel(TrainingUiState(isSolutionRevealed = true,

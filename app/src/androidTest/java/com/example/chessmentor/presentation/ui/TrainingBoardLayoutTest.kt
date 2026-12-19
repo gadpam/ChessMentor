@@ -75,6 +75,26 @@ class TrainingBoardLayoutTest {
         val details = ui.onNodeWithText("Тактический практикум").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(details.left >= board.right)
     }
+    @Test fun landscapeBoardStaysFixedAndActionsRemainReachableAcrossFeedback() {
+        var state by mutableStateOf(TrainingUiState(sourceLabel = "Тактический практикум"))
+        ui.setContent {
+            Box(Modifier.width(600.dp).height(240.dp)) {
+                TrainingBoardArea(
+                    uiState = state, isLandscape = true,
+                    boardSlot = { modifier -> Box(modifier.aspectRatio(1f).testTag("board")) },
+                    controlsSlot = { Text("Действие тренировки") }
+                )
+            }
+        }
+        val initial = ui.onNodeWithTag("board").getUnclippedBoundsInRoot()
+        assertEquals((initial.right - initial.left).value, (initial.bottom - initial.top).value, 0.5f)
+        ui.runOnIdle { state = state.copy(feedbackMessage = "Длинное объяснение. ".repeat(20)) }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+        ui.runOnIdle { state = state.copy(isSolved = true, feedbackMessage = "Решено", solutionSanLine = "1. Nc7+") }
+        assertEquals(initial, ui.onNodeWithTag("board").getUnclippedBoundsInRoot())
+        ui.onNodeWithText("Действие тренировки").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun boardGeometryDoesNotChangeWithFeedbackOrControlHeight() {
         var state by mutableStateOf(TrainingUiState())
         ui.setContent {

@@ -1110,7 +1110,7 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
 
     val headline = details.first().substringBefore('\n')
     val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    var showDetails by remember(uiState.feedbackMessage, isFinished, uiState.isFreeAnalysisMode) {
+    var showDetails by remember(uiState.feedbackMessage, uiState.exerciseSubtitle, isFinished, uiState.isFreeAnalysisMode) {
         mutableStateOf(false)
     }
     Surface(
