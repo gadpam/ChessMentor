@@ -56,9 +56,11 @@ class SettingsLayoutTest {
                 }
             }
         }
-        for (name in listOf("Классическая", "Синяя", "Зеленая", "Дерево")) {
+        for (name in listOf("Классическая", "Синяя", "Зеленая", "Клубная", "Дерево")) {
             ui.onNodeWithText(name).performScrollTo().assertIsDisplayed()
         }
+        ui.onNodeWithText("Клубная").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("Клубная", selected) }
         ui.onNodeWithText("Дерево").performScrollTo().performClick()
         ui.runOnIdle { assertEquals("Дерево", selected) }
     }

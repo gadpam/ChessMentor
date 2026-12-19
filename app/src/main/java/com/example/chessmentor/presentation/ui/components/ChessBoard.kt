@@ -82,6 +82,15 @@ object BoardThemes {
         selectedColor = Color(0x99BBCB2B),
         name = "Зеленая"
     )
+    // Opt-in palette inspired by the approved visual direction; existing selections stay unchanged.
+    val Club = BoardTheme(
+        lightSquare = Color(0xFFEEE6C9),
+        darkSquare = Color(0xFF3D6943),
+        highlightColor = Color(0xAAFFD54F),
+        lastMoveColor = Color(0x88F6F669),
+        selectedColor = Color(0x99BBCB2B),
+        name = "Клубная"
+    )
     val Wood = BoardTheme(
         lightSquare = Color(0xFFFFCE9E),
         darkSquare = Color(0xFFD18B47),
@@ -91,13 +100,14 @@ object BoardThemes {
         name = "Дерево"
     )
 
-    fun getAll() = listOf(Classic, Blue, Green, Wood)
+    fun getAll() = listOf(Classic, Blue, Green, Club, Wood)
 
     fun getByName(name: String?): BoardTheme {
         return when (name) {
             null, "Classic", Classic.name -> Classic
             "Blue", Blue.name -> Blue
             "Green", Green.name -> Green
+            "Club", Club.name -> Club
             "Wood", Wood.name -> Wood
             else -> getAll().find { it.name == name } ?: Classic
         }

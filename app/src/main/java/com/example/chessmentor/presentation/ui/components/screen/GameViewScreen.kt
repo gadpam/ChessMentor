@@ -752,7 +752,7 @@ private fun GameViewScreenContent(
                 }
 
                 isVeryShortPortrait -> {
-                    val scrollBoardSide = (maxWidth - 24.dp).coerceIn(160.dp, 260.dp)
+                    val scrollBoardSide = (maxWidth - 24.dp).coerceIn(0.dp, 480.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -773,7 +773,7 @@ private fun GameViewScreenContent(
                         ) {
                             GameBoardWithBadgeAndArrow(
                                 board = board,
-                                    evaluation = currentEvaluationOrNull,
+                                evaluation = currentEvaluationOrNull,
                                 currentMistake = currentMistake,
                                 currentAnalyzedMove = currentAnalyzedMove,
                                 showQualityBadge = retryState == null && !isInVariation,
@@ -813,11 +813,8 @@ private fun GameViewScreenContent(
                 }
 
                 else -> {
-                    val boardSide = minOf(
-                        (maxWidth - 24.dp).coerceAtLeast(160.dp),
-                        (maxHeight * 0.48f).coerceAtLeast(160.dp)
-                    )
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    val boardSide = (maxWidth - 24.dp).coerceIn(0.dp, 480.dp)
+                    Column(modifier = Modifier.fillMaxSize().verticalScroll(panelScroll)) {
                         PlayerInfoBadge(
                             color = topColor,
                             nameLabel = topLabel,
@@ -833,7 +830,7 @@ private fun GameViewScreenContent(
                         ) {
                             GameBoardWithBadgeAndArrow(
                                 board = board,
-                                    evaluation = currentEvaluationOrNull,
+                                evaluation = currentEvaluationOrNull,
                                 currentMistake = currentMistake,
                                 currentAnalyzedMove = currentAnalyzedMove,
                                 showQualityBadge = retryState == null && !isInVariation,
@@ -864,8 +861,6 @@ private fun GameViewScreenContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f)
-                                .verticalScroll(panelScroll)
                                 .padding(horizontal = 12.dp, vertical = 2.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
