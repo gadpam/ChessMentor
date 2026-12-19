@@ -648,6 +648,7 @@ private fun NoMatchingGamesCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GameCard(
     game: Game,
@@ -695,7 +696,10 @@ fun GameCard(
     }
     val actions: @Composable () -> Unit = {
         val outcome = if (info.outcome == PgnParser.PlayerOutcome.UNKNOWN) "—" else info.outcome.displayName
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(outcome, Modifier.clearAndSetSemantics { contentDescription = info.outcome.displayName },
                 style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -704,7 +708,6 @@ fun GameCard(
                     PgnParser.PlayerOutcome.LOSS -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 })
-            Spacer(modifier = Modifier.width(6.dp))
             Box(Modifier.widthIn(min = 56.dp), contentAlignment = Alignment.CenterEnd) {
                 when (game.analysisStatus) {
                     AnalysisStatus.COMPLETED -> {
