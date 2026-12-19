@@ -3,10 +3,15 @@ package com.example.chessmentor.presentation.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -55,6 +60,24 @@ class TrainingFeedbackTest {
         ui.onNodeWithText(reason, substring = true).assertIsDisplayed()
         ui.onNodeWithText("К доске").performClick()
         ui.onNodeWithText("Попробуйте ещё раз").assertIsDisplayed()
+    }
+
+    @Test fun longSingleMessageHasVisibleWayToReadFullText() {
+        val message = "Объяснение ошибки без переноса строки. ".repeat(12)
+        ui.setContent { Box(Modifier.width(280.dp)) { UnifiedFeedbackPanel(TrainingUiState(feedbackMessage = message)) } }
+        ui.onNodeWithText("Подробнее").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Пояснение к задаче").assertIsDisplayed()
+        ui.onAllNodesWithText(message).assertCountEquals(2)
+    }
+
+    @Test fun feedbackDialogClosesWhenStateChanges() {
+        var message by mutableStateOf("Первая ошибка")
+        ui.setContent { UnifiedFeedbackPanel(TrainingUiState(feedbackMessage = message)) }
+        ui.onNodeWithText("Подробнее").performClick()
+        ui.onNodeWithText("К доске").assertIsDisplayed()
+        ui.runOnIdle { message = "Другая позиция" }
+        ui.onNodeWithText("К доске").assertDoesNotExist()
+        ui.onNodeWithText("Другая позиция").assertIsDisplayed()
     }
 
     @Test fun revealedSolutionKeepsLineAndScheduleInDetailsOnly() {

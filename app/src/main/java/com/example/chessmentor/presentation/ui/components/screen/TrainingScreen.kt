@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FirstPage
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LastPage
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Pause
@@ -93,6 +92,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -295,7 +296,7 @@ fun TrainingScreen(
             if (!uiState.isLoading && uiState.hasActiveExercise) {
                 BottomControlPanel(
                     uiState = uiState,
-                    bottomInset = bottomInset,
+                    bottomInset = 0.dp,
                     startInset = startInset,
                     endInset = endInset,
                     onRetryCheck = viewModel::retryMoveCheck,
@@ -638,7 +639,7 @@ internal fun TrainingBoardArea(
                         TrainingBoardDetails(uiState, includeFeedback = true)
                     }
                 }
-                controlsSlot()
+                Box(Modifier.padding(bottom = contentPaddingBottom)) { controlsSlot() }
             } else {
                 // A reserved feedback region lets its contents change without moving the board.
                 Box(
@@ -1109,11 +1110,12 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
 
     val headline = details.first().substringBefore('\n')
     val containerColor = MaterialTheme.colorScheme.surface
-    var showDetails by remember { mutableStateOf(false) }
-    val hasMoreDetails = details.size > 1 || (uiState.feedbackMessage?.contains('\n') == true)
+    var showDetails by remember(uiState.feedbackMessage, isFinished, uiState.isFreeAnalysisMode) {
+        mutableStateOf(false)
+    }
     Surface(
         onClick = { showDetails = true },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(6.dp),
         color = containerColor
     ) {
@@ -1127,19 +1129,11 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
         ) {
             Text(headline, modifier = Modifier.weight(1f), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            if (hasMoreDetails) {
-                Text(
-                    text = "Подробнее",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Icon(
-                Icons.Default.Info,
-                contentDescription = "Открыть пояснение",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
+            Text(
+                text = "Подробнее",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
             )
         }
     }
