@@ -1109,14 +1109,14 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
     if (details.isEmpty()) return
 
     val headline = details.first().substringBefore('\n')
-    val containerColor = MaterialTheme.colorScheme.surface
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     var showDetails by remember(uiState.feedbackMessage, isFinished, uiState.isFreeAnalysisMode) {
         mutableStateOf(false)
     }
     Surface(
         onClick = { showDetails = true },
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = containerColor
     ) {
         Row(
@@ -1127,6 +1127,8 @@ internal fun UnifiedFeedbackPanel(uiState: TrainingUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Box(Modifier.width(3.dp).height(32.dp)
+                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
             Text(headline, modifier = Modifier.weight(1f), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             Text(

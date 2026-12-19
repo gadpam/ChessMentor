@@ -225,6 +225,9 @@ private fun GameViewScreenContent(
     val revealAnswer: (() -> Unit)? = if (concealAnswer) ({ answerRevealed = true }) else null
     val displayedMoves = boardViewModel.sanMoves.toList()
     val hasRealEvaluations = boardViewModel.hasRealEvaluations() || engineLine?.evalWhiteCp != null
+    val hasCurrentEvaluationSource = boardViewModel.hasRealEvaluations() ||
+        (engineLine?.evalWhiteCp != null && engineLine?.isAlternativeBeforeMove == false)
+    val currentEvaluationOrNull = if (hasCurrentEvaluationSource) boardViewModel.getCurrentEvaluationOrNull() else null
     val currentMoveClock = boardViewModel.getCurrentMoveClock()
     val fenBeforeCurrent = remember(currentMoveIndex, totalMoves) {
         boardViewModel.getFenBeforeMove(currentMoveIndex)
@@ -698,13 +701,6 @@ private fun GameViewScreenContent(
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp)
                             )
-                            EvaluationBar(
-                                evaluation = currentEvaluation,
-                                flipped = isFlipped,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
-                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -713,6 +709,7 @@ private fun GameViewScreenContent(
                             ) {
                                 GameBoardWithBadgeAndArrow(
                                     board = board,
+                                    evaluation = currentEvaluationOrNull,
                                     currentMistake = currentMistake,
                                     currentAnalyzedMove = currentAnalyzedMove,
                                     showQualityBadge = retryState == null && !isInVariation,
@@ -770,19 +767,13 @@ private fun GameViewScreenContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 2.dp)
                         )
-                        EvaluationBar(
-                            evaluation = currentEvaluation,
-                            flipped = isFlipped,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
                             GameBoardWithBadgeAndArrow(
                                 board = board,
+                                    evaluation = currentEvaluationOrNull,
                                 currentMistake = currentMistake,
                                 currentAnalyzedMove = currentAnalyzedMove,
                                 showQualityBadge = retryState == null && !isInVariation,
@@ -836,19 +827,13 @@ private fun GameViewScreenContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 3.dp)
                         )
-                        EvaluationBar(
-                            evaluation = currentEvaluation,
-                            flipped = isFlipped,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
                             GameBoardWithBadgeAndArrow(
                                 board = board,
+                                    evaluation = currentEvaluationOrNull,
                                 currentMistake = currentMistake,
                                 currentAnalyzedMove = currentAnalyzedMove,
                                 showQualityBadge = retryState == null && !isInVariation,
@@ -1167,6 +1152,7 @@ private fun PlayerInfoBadge(
 @Composable
 private fun GameBoardWithBadgeAndArrow(
     board: Board,
+    evaluation: Int?,
     currentMistake: Mistake?,
     currentAnalyzedMove: AnalyzedMove?,
     showQualityBadge: Boolean,
@@ -1181,7 +1167,8 @@ private fun GameBoardWithBadgeAndArrow(
     onSquareClick: ((Square) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier = modifier) {
+    ReviewBoardLayout(evaluation = evaluation, flipped = isFlipped, modifier = modifier) { boardModifier ->
+      BoxWithConstraints(modifier = boardModifier) {
         val boardSize = this.maxWidth
 
         ChessBoard(
@@ -1223,6 +1210,29 @@ private fun GameBoardWithBadgeAndArrow(
                         .offset(x = badgeOffset.first, y = badgeOffset.second)
                 )
             }
+        }
+      }
+    }
+}
+
+/** Reserves one narrow evaluation strip while keeping the playable board square. */
+@Composable
+internal fun ReviewBoardLayout(
+    evaluation: Int?,
+    flipped: Boolean,
+    modifier: Modifier = Modifier,
+    boardContent: @Composable (Modifier) -> Unit
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val boardSide = minOf((maxWidth - 30.dp).coerceAtLeast(0.dp), maxHeight)
+        Row(
+            modifier = Modifier.align(Alignment.Center).width(boardSide + 30.dp).height(boardSide),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            VerticalEvaluationBar(evaluation = evaluation, flipped = flipped,
+                modifier = Modifier.width(26.dp).fillMaxHeight())
+            Spacer(Modifier.width(4.dp))
+            boardContent(Modifier.size(boardSide))
         }
     }
 }

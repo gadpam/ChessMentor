@@ -1090,7 +1090,10 @@ class BoardViewModel : ViewModel() {
 
     // ==================== ДАННЫЕ ТЕКУЩЕЙ ПОЗИЦИИ, ЧАСОВ И СВОДКИ ====================
 
-    fun getCurrentEvaluation(): Int {
+    fun getCurrentEvaluation(): Int = getCurrentEvaluationOrNull() ?: 0
+
+    /** Null means the current position has no saved/live evaluation, not an even position. */
+    fun getCurrentEvaluationOrNull(): Int? {
         // В аналитической ветке или при включённом движке показываем свежую оценку Stockfish
         val live = engineLineState.value
         if (live?.evalWhiteCp != null && !live.isAlternativeBeforeMove) {
@@ -1099,9 +1102,9 @@ class BoardViewModel : ViewModel() {
         val retry = retryState.value
         if (retry != null && !retry.isSolved) {
             val evalIdx = if (retry.isPlayerMistake) retry.targetMoveIndex else retry.targetMoveIndex + 1
-            return evaluations.getOrElse(evalIdx) { 0 }
+            return evaluations.getOrNull(evalIdx)
         }
-        return evaluations.getOrElse(currentMoveIndex.intValue + 1) { 0 }
+        return evaluations.getOrNull(currentMoveIndex.intValue + 1)
     }
 
     fun getClockForSide(color: ChessColor): Int? = GameReviewHelper.clockForSideAtPly(

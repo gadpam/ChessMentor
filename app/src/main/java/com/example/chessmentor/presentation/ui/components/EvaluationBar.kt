@@ -122,3 +122,51 @@ private fun calculateWhiteAdvantage(evaluation: Int, isMate: Boolean): Float {
 
     return normalized.coerceIn(0.02f, 0.98f)
 }
+
+/** A single narrow vertical evaluation strip for the board, with an explicit unknown state. */
+@Composable
+internal fun VerticalEvaluationBar(
+    evaluation: Int?,
+    flipped: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val whiteAdvantage = evaluation?.let { calculateWhiteAdvantage(it, ChessEngine.isMateScore(it)) } ?: .5f
+    val bottomFraction = if (flipped) 1f - whiteAdvantage else whiteAdvantage
+    val animatedBottom by animateFloatAsState(
+        targetValue = bottomFraction,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "verticalEvaluation"
+    )
+    val label = evaluation?.let { ChessEngine.formatEvaluation(it) } ?: "—"
+    val description = evaluation?.let { "Оценка позиции: $label" } ?: "Оценка позиции недоступна"
+    val white = Color(0xFFF7F3E6)
+    val black = Color(0xFF25241F)
+    val top = if (flipped) white else black
+    val bottom = if (flipped) black else white
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = description },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false
+        )
+        Box(
+            modifier = Modifier
+                .width(12.dp)
+                .weight(1f)
+                .clip(RoundedCornerShape(3.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(3.dp))
+                .background(if (evaluation == null) MaterialTheme.colorScheme.surfaceVariant else top)
+        ) {
+            if (evaluation != null) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .fillMaxHeight(animatedBottom.coerceIn(.02f, .98f)).background(bottom))
+            }
+        }
+    }
+}
